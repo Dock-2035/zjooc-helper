@@ -10,8 +10,8 @@
 // @connect      api.deepseek.com
 // @connect      dashscope.aliyuncs.com
 // @connect      *
-// @updateURL    https://raw.githubusercontent.com/Dock-2035/zjooc-helper/main/zjooc-helper.user.js
-// @downloadURL  https://raw.githubusercontent.com/Dock-2035/zjooc-helper/main/zjooc-helper.user.js
+// @updateURL    https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc-helper.user.js
+// @downloadURL  https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc-helper.user.js
 // ==/UserScript==
 
 (function()
