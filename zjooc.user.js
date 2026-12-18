@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         在浙学·整卷采集与自动作答
 // @namespace    local.zjooc.helper
-// @version      3.0
+// @version      3.1
 // @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、可选自动交卷
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
@@ -234,6 +234,7 @@
             else if(hit!==inp.checked) inp.click();
         });
         await sleep(250);
+        inputs=getInputs();
         var wrong=inputs.filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; });
         if(wrong.length)
         {
@@ -243,6 +244,7 @@
                 if(w) w.click();
             });
             await sleep(300);
+            inputs=getInputs();
             wrong=inputs.filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; });
         }
         if(wrong.length) return {ok:false,msg:'有 '+wrong.length+' 个选项没点中'};
@@ -394,25 +396,14 @@
         return '下面是同一份试卷的全部题目。请仔细作答，只输出答案串，不要任何解释。格式示例：1A 2B 3错 6ABCD（判断题用 对/错，多选题按字母顺序连写）。\n\n'+lines;
     }
 
-    function askAI(c)
+    function postChat(url,key,body)
     {
-        var body={
-            model:c.model,
-            temperature:0,
-            stream:false,
-            messages:[
-                {role:'system',content:'你是严谨的答题助手，只输出答案串。'},
-                {role:'user',content:buildPrompt()}
-            ]
-        };
-        applyThinking(body,c.provider,c.effort);
         return new Promise(function(resolve,reject)
         {
-            var url=c.base.replace(/\/+$/,'')+'/chat/completions';
             lastReq=GM_xmlhttpRequest({
                 method:'POST',
                 url:url,
-                headers:{'Content-Type':'application/json','Authorization':'Bearer '+c.key},
+                headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
                 data:JSON.stringify(body),
                 timeout:180000,
                 onload:function(res)
@@ -420,7 +411,9 @@
                     lastReq=null;
                     if(res.status<200||res.status>=300)
                     {
-                        reject(new Error('HTTP '+res.status+' '+String(res.responseText||'').slice(0,160)));
+                        var err=new Error('HTTP '+res.status+' '+String(res.responseText||'').slice(0,160));
+                        err.status=res.status;
+                        reject(err);
                         return;
                     }
                     try
@@ -445,6 +438,34 @@
                 onabort:function(){ lastReq=null; reject(new Error('已停止')); }
             });
         });
+    }
+
+    async function askAI(c)
+    {
+        var base={
+            model:c.model,
+            stream:false,
+            messages:[
+                {role:'system',content:'你是严谨的答题助手，只输出答案串。'},
+                {role:'user',content:buildPrompt()}
+            ]
+        };
+        var body=JSON.parse(JSON.stringify(base));
+        applyThinking(body,c.provider,c.effort);
+        var url=c.base.replace(/\/+$/,'')+'/chat/completions';
+        try
+        {
+            return await postChat(url,c.key,body);
+        }
+        catch(e)
+        {
+            var thinkUsed=body.thinking!==undefined||body.enable_thinking!==undefined||body.reasoning_effort!==undefined;
+            if((e.status===400||e.status===422)&&thinkUsed)
+            {
+                return await postChat(url,c.key,base);
+            }
+            throw e;
+        }
     }
 
     async function runAI()
@@ -548,6 +569,15 @@
             while((mm=re.exec(s))) map[+mm[1]]=normAns(mm[2]);
             if(Object.keys(map).length) bad=[];
         }
+        else
+        {
+            var re2=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
+            var mm2;
+            while((mm2=re2.exec(s)))
+            {
+                if(!map[+mm2[1]]) map[+mm2[1]]=normAns(mm2[2]);
+            }
+        }
         return {map:map,bad:bad};
     }
 
@@ -576,7 +606,7 @@
         +'.row{display:flex;align-items:center;gap:6px;margin:2px 0 4px;}'
         +'.row span{font-size:12px;color:#9aa4b2;white-space:nowrap;}'
         +'</style>'
-        +'<div class="panel"><b>答题助手 3.0</b>'
+        +'<div class="panel"><b>答题助手 3.1</b>'
         +'<div id="status">已采集 0 题</div>'
         +'<button id="ai" class="green">AI 一键作答</button>'
         +'<fieldset><legend>AI 出答案后</legend>'
