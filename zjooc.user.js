@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         在浙学答题助手
 // @namespace    local.zjooc.helper
-// @version      3.7
+// @version      3.7.1
 // @description  在浙学章节测试：整卷采集与复制、AI 一键作答、自动填涂与校验；页内可折叠日志悬浮窗、考前准备一键检测；默认不自动交卷
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
@@ -10,6 +10,7 @@
 // @connect      ark.cn-beijing.volces.com
 // @connect      api.deepseek.com
 // @connect      dashscope.aliyuncs.com
+// @connect      fastly.jsdelivr.net
 // @connect      *
 // @updateURL    https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
 // @downloadURL  https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
@@ -25,10 +26,10 @@
     var CFGKEY='zjooc_quiz_cfg';
     var LOGKEY='zjooc_helper_log';
     var LOGMAX=300;
-    var VER='3.7';
+    var VER='3.7.1';
     var UPDATE_URL='https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js';
     var LOCAL_GRANTS=['GM_xmlhttpRequest','GM_setClipboard','unsafeWindow'];
-    var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','*'];
+    var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','fastly.jsdelivr.net','*'];
     var store={ts:Date.now(),items:{}};
     var cfg={provider:'ark',base:'https://ark.cn-beijing.volces.com/api/v3',model:'',key:'',effort:'mid',aimode:'direct'};
     var mode='idle';
@@ -976,25 +977,37 @@
         renderLogList();
     }
 
-    function httpGetText(url,timeout)
+    async function fetchText(url,timeout)
     {
-        return new Promise(function(resolve,reject)
+        if(typeof fetch!=='function') throw new Error('浏览器不支持 fetch');
+        var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+        var timer=null;
+        try
         {
-            if(typeof GM_xmlhttpRequest!=='function'){ reject(new Error('GM_xmlhttpRequest 权限不可用')); return; }
-            GM_xmlhttpRequest({
-                method:'GET',
-                url:url,
-                timeout:timeout||12000,
-                nocache:true,
-                onload:function(res)
+            var opt={method:'GET',cache:'no-store'};
+            if(ctrl) opt.signal=ctrl.signal;
+            var req=fetch(url,opt);
+            var res=req;
+            if(ctrl)
+            {
+                var stop=new Promise(function(resolve,reject)
                 {
-                    if(res.status>=200&&res.status<300) resolve(String(res.responseText||''));
-                    else reject(new Error('HTTP '+res.status));
-                },
-                onerror:function(){ reject(new Error('网络请求失败')); },
-                ontimeout:function(){ reject(new Error('请求超时')); }
-            });
-        });
+                    timer=setTimeout(function()
+                    {
+                        try{ ctrl.abort(); }catch(e){}
+                        reject(new Error('请求超时'));
+                    },timeout||12000);
+                });
+                res=await Promise.race([req,stop]);
+            }
+            else res=await req;
+            if(!res.ok) throw new Error('HTTP '+res.status);
+            return await res.text();
+        }
+        finally
+        {
+            if(timer) clearTimeout(timer);
+        }
     }
 
     function parseVersionMeta(text)
@@ -1048,6 +1061,23 @@
         });
     }
 
+    function hostAllowed(host)
+    {
+        if(!host) return false;
+        host=host.toLowerCase();
+        return LOCAL_CONNECTS.some(function(c)
+        {
+            c=String(c||'').toLowerCase();
+            if(!c||c==='*') return false;
+            if(c.indexOf('*.')===0)
+            {
+                var suffix=c.slice(1);
+                return host.slice(-suffix.length)===suffix||host===c.slice(2);
+            }
+            return host===c||host.slice(-(c.length+1))==='.'+c;
+        });
+    }
+
     async function runPreCheck()
     {
         if(prepBusy) return;
@@ -1076,18 +1106,28 @@
             if(typeof GM_xmlhttpRequest!=='function') push('error','GM_xmlhttpRequest 不可用（接口请求会失败）');
             if(typeof GM_setClipboard!=='function') push('warn','GM_setClipboard 不可用（复制将尝试页面内备用方式）');
             if(typeof GM_xmlhttpRequest==='function'&&typeof GM_setClipboard==='function') push('ok','当前权限可用：GM_xmlhttpRequest + GM_setClipboard');
-            push('ok','日志悬浮窗与考前检测均在当前页内，脚本不会调用 window.open');
+            push('ok','日志悬浮窗与考前检测均在当前页内；更新源检查走普通 fetch，不触发篡改猴跨域确认');
             var base=root.getElementById('base').value.trim();
             var model=root.getElementById('model').value.trim();
             var key=root.getElementById('key').value.trim();
-            if(base&&model&&key) push('ok','接口配置已填完整（不显示 Key，也不发测试请求）');
+            if(base&&model&&key)
+            {
+                push('ok','接口配置已填完整（不显示 Key，也不发测试请求）');
+                try
+                {
+                    var host=new URL(base).hostname;
+                    if(hostAllowed(host)) push('ok','接口域名已在 @connect 清单：'+host);
+                    else push('warn','接口域名 '+host+' 不在 @connect 清单，首次请求可能弹篡改猴确认；建议用内置接口，或在篡改猴给本脚本「总是允许全部域名」');
+                }
+                catch(e){ push('warn','接口地址格式无法解析：'+base); }
+            }
             else push('warn','接口配置未填完整：地址、模型、Key 缺必填项（只用采集/手动填涂可忽略）');
             if(root.getElementById('autoSubmit').checked) push('warn','自动交卷已勾选（危险！考试时建议关闭）');
             else push('ok','自动交卷默认关闭');
             push('info','脚本无法读取篡改猴管理面板里的待确认提示；考前请自己到篡改猴确认一次（本检测不会跳转）');
             try
             {
-                var remoteText=await httpGetText(UPDATE_URL+'?t='+Date.now(),12000);
+                var remoteText=await fetchText(UPDATE_URL+'?t='+Date.now(),12000);
                 var meta=parseVersionMeta(remoteText);
                 if(meta.version&&isNewerVersion(meta.version,curVer)) push('warn','GitHub 最新版为 v'+meta.version+'，当前为 v'+curVer+'；更新前先确认权限，考试中不要更新');
                 else if(meta.version&&meta.version===curVer) push('ok','GitHub 最新版与当前一致（v'+meta.version+'）');
@@ -1097,7 +1137,7 @@
                 var newConnects=meta.connects.filter(function(c){ return localConnects.indexOf(c)<0; });
                 if(newGrants.length) push('warn','GitHub 最新版新增权限：'+newGrants.join('、')+'，可能触发篡改猴确认，考前先手动确认');
                 else push('ok','GitHub 最新版没有新增 @grant 权限');
-                if(newConnects.length&&localConnects.indexOf('*')<0) push('warn','GitHub 最新版新增 @connect：'+newConnects.join('、'));
+                if(newConnects.length) push('warn','GitHub 最新版新增 @connect：'+newConnects.join('、')+'，可能触发篡改猴确认');
                 else push('ok','网络权限清单无新增需要确认的项');
             }
             catch(e)
@@ -1191,7 +1231,7 @@
         +'.logitem.ok .logmsg{color:#86efac;} .logitem.warn .logmsg{color:#fcd34d;} .logitem.error .logmsg{color:#fca5a5;}'
         +'.lw-empty{padding:30px 0;text-align:center;color:#64748b;}'
         +'</style>'
-        +'<div id="panel" class="panel"><div class="head" id="head"><b>在浙学答题助手 3.7</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>在浙学答题助手 '+VER+'</b><button id="toggle" title="折叠">－</button></div>'
         +'<div class="body">'
         +'<button id="ai" class="green main">AI 一键作答（自动填完·默认不交卷）</button>'
         +'<div id="status">就绪，直接点上面的「AI 一键作答」</div>'
