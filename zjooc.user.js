@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         在浙学·整卷采集与自动作答
 // @namespace    local.zjooc.helper
-// @version      3.3
-// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、可选自动交卷、悬浮窗可拖动可折叠、修复多选保存
+// @version      3.4
+// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷、悬浮窗可拖动可折叠
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
@@ -19,7 +19,7 @@
     'use strict';
 
     var W=(typeof unsafeWindow!=='undefined'&&unsafeWindow)?unsafeWindow:window;
-    var examId=location.pathname.split('/').pop()||'default';
+    var examId=location.pathname.replace(/\/+$/,'').split('/').pop()||'default';
     var KEY='zjooc_quiz_'+examId;
     var CFGKEY='zjooc_quiz_cfg';
     var store={ts:Date.now(),items:{}};
@@ -54,12 +54,12 @@
 
     function save()
     {
-        localStorage.setItem(KEY,JSON.stringify(store));
+        try { localStorage.setItem(KEY,JSON.stringify(store)); } catch(e){}
     }
 
     function saveCfg()
     {
-        localStorage.setItem(CFGKEY,JSON.stringify(cfg));
+        try { localStorage.setItem(CFGKEY,JSON.stringify(cfg)); } catch(e){}
     }
 
     function sleep(ms)
@@ -69,14 +69,40 @@
 
     function getInputs()
     {
-        return [].slice.call(document.querySelectorAll('input[type=radio],input[type=checkbox]'));
+        var list=[];
+        var groups=document.querySelectorAll('.el-radio,.el-checkbox,.ant-radio-wrapper,.ant-checkbox-wrapper');
+        for(var i=0;i<groups.length;i++)
+        {
+            var inp=groups[i].querySelector('input[type=radio],input[type=checkbox]');
+            if(inp&&!inp.disabled) list.push(inp);
+        }
+        if(list.length) return list;
+        var all=document.querySelectorAll('input[type=radio],input[type=checkbox]');
+        for(var j=0;j<all.length;j++)
+        {
+            var it=all[j];
+            if(it.disabled) continue;
+            var info=rowInfo(it);
+            if(info&&info.text) list.push(it);
+        }
+        return list;
     }
 
     function optionLetter(t)
     {
         var s=(t||'').replace(/\s+/g,'');
-        var m=s.match(/^[^\w]{0,3}([A-D])[.．、:：]/);
+        var m=s.match(/^[^\w]{0,3}([A-H])[.．、:：]/);
         return m?m[1]:'';
+    }
+
+    function isMultiType(t)
+    {
+        return /多选|不定项|多项选择/.test(t||'');
+    }
+
+    function isJudgeType(t)
+    {
+        return /判断|是非|正误/.test(t||'');
     }
 
     function rowInfo(inp)
@@ -93,8 +119,13 @@
     function wantsInput(inp,page,want)
     {
         var t=rowInfo(inp).text;
-        if(page.type.indexOf('判断')>=0)
-            return (want==='对'&&t.indexOf('正确')>=0)||(want==='错'&&t.indexOf('错误')>=0);
+        if(isJudgeType(page.type))
+        {
+            var s=t.replace(/\s+/g,'').replace(/^[A-H][.．、:：]?/,'');
+            if(want==='对') return s==='对'||s==='正确'||s==='√'||s==='T'||s==='是'||(/正确/.test(s)&&!/不正确/.test(s));
+            if(want==='错') return s==='错'||s==='错误'||s==='×'||s==='F'||s==='否'||/错误/.test(s)||/不正确/.test(s);
+            return false;
+        }
         var letter=optionLetter(t);
         return !!letter&&want.indexOf(letter)>=0;
     }
@@ -102,7 +133,7 @@
     function readPage()
     {
         var text=document.body.innerText.replace(/\r/g,'');
-        var m=text.match(/(\d+)\s*[、.．]\s*([\u4e00-\u9fa5]{0,4}题)/);
+        var m=text.match(/(\d+)\s*[、.．]\s*([\u4e00-\u9fa5]{1,8}题)/);
         if(!m) return null;
         var block=text.slice(m.index);
         var cut=block.search(/试卷完成进度|答题卡/);
@@ -110,6 +141,11 @@
         block=block.replace(/\s*标记本题\s*/,'\n');
         block=block.replace(/上一题\s*下一题\s*$/,'');
         return {no:+m[1],type:m[2],text:block.trim(),optCount:getInputs().length};
+    }
+
+    function isValidPage(p)
+    {
+        return !!(p&&(p.optCount>=2||/(填空|简答|论述|材料|分析|综合)/.test(p.type)));
     }
 
     function readProgress()
@@ -141,13 +177,25 @@
         var lis=document.querySelectorAll('li');
         for(var i=0;i<lis.length;i++)
         {
-            if(lis[i].textContent.trim()===String(n))
-            {
-                lis[i].click();
-                return true;
-            }
+            var el=lis[i];
+            if(el.textContent.trim()!==String(n)) continue;
+            if(el.getClientRects().length===0) continue;
+            el.click();
+            return true;
         }
         return false;
+    }
+
+    async function waitQuestionNo(n,timeout)
+    {
+        var t0=Date.now();
+        while(Date.now()-t0<timeout)
+        {
+            await sleep(200);
+            var p=readPage();
+            if(p&&p.no===n&&isValidPage(p)) return p;
+        }
+        return null;
     }
 
     async function waitQuestionChange(oldNo,timeout)
@@ -155,9 +203,23 @@
         var t0=Date.now();
         while(Date.now()-t0<timeout)
         {
-            await sleep(250);
+            await sleep(200);
             var p=readPage();
-            if(p&&p.no!==oldNo&&(p.optCount>=2||/(填空|简答|论述|材料)/.test(p.type))) return p;
+            if(p&&p.no!==oldNo&&isValidPage(p)) return p;
+        }
+        return null;
+    }
+
+    async function waitNextQuestion(oldNo,timeout)
+    {
+        var t0=Date.now();
+        while(Date.now()-t0<timeout)
+        {
+            await sleep(200);
+            var p=readPage();
+            if(!p||p.no===oldNo||!isValidPage(p)) continue;
+            if(p.no===oldNo+1) return {ok:true,page:p};
+            return {ok:false,skipped:true,page:p};
         }
         return null;
     }
@@ -168,8 +230,8 @@
         while(Date.now()-t0<timeout)
         {
             var p=readPage();
-            if(p&&(p.optCount>=2||/(填空|简答|论述|材料)/.test(p.type))) return p;
-            await sleep(250);
+            if(isValidPage(p)) return p;
+            await sleep(200);
         }
         return readPage();
     }
@@ -180,22 +242,51 @@
         if(p&&p.no===1) return p;
         if(gotoQuestion(1))
         {
-            await sleep(500);
+            await sleep(350);
             var dlg=findBtn('确定')||findBtn('确认');
             if(dlg) dlg.click();
-            var np=await waitQuestionChange(p?p.no:0,5000);
-            if(np&&np.no===1) return np;
+            var np=await waitQuestionNo(1,5000);
+            if(np) return np;
         }
-        for(var i=0;i<30;i++)
+        var pg=readProgress();
+        var lim=(pg&&pg.total?pg.total:60)+2;
+        for(var i=0;i<lim;i++)
         {
             p=readPage();
             if(p&&p.no===1) return p;
             var prev=findBtn('上一题');
             if(!prev) break;
             prev.click();
-            await sleep(500);
+            await waitQuestionChange(p?p.no:0,3000);
         }
-        return readPage();
+        p=await getCurrentPage(1500);
+        return p&&p.no===1?p:null;
+    }
+
+    async function gotoQuestionByCard(n)
+    {
+        var cur=readPage();
+        if(cur&&cur.no===n) return true;
+        if(gotoQuestion(n))
+        {
+            await sleep(300);
+            var dlg=findBtn('确定')||findBtn('确认');
+            if(dlg) dlg.click();
+            var p=await waitQuestionNo(n,5000);
+            if(p) return true;
+        }
+        cur=readPage();
+        var guard=0;
+        while(cur&&cur.no!==n&&guard++<80)
+        {
+            var btn=cur.no<n?findBtn('下一题'):findBtn('上一题');
+            if(!btn) break;
+            btn.click();
+            var np=await waitQuestionChange(cur.no,3500);
+            if(!np) break;
+            cur=np;
+        }
+        return !!cur&&cur.no===n;
     }
 
     async function goNext(page,allowPlaceholder)
@@ -203,27 +294,41 @@
         var nx=findBtn('下一题');
         if(!nx) return {status:'last'};
         nx.click();
-        var np=await waitQuestionChange(page.no,2600);
-        if(np) return {status:'moved',page:np};
-        var btn=findBtn('下一题');
-        if(btn)
-        {
-            btn.click();
-            np=await waitQuestionChange(page.no,2600);
-            if(np) return {status:'moved',page:np};
-        }
+        var r=await waitNextQuestion(page.no,4000);
+        if(r&&r.ok) return {status:'moved',page:r.page};
+        if(r&&r.skipped) return {status:'skipped',page:r.page};
         if(!allowPlaceholder) return {status:'blocked'};
         var first=getInputs()[0];
         if(first)
         {
             first.click();
-            await sleep(220);
+            await sleep(250);
             var b2=findBtn('下一题');
             if(b2) b2.click();
-            np=await waitQuestionChange(page.no,4000);
-            if(np) return {status:'moved',page:np};
+            r=await waitNextQuestion(page.no,4500);
+            if(r&&r.ok) return {status:'moved',page:r.page};
+            if(r&&r.skipped) return {status:'skipped',page:r.page};
         }
         return {status:'blocked'};
+    }
+
+    function checkCurrentAnswer(page,want)
+    {
+        var inputs=getInputs();
+        if(!inputs.length) return {ok:false,msg:'未找到选项控件'};
+        var expect=0;
+        for(var i=0;i<inputs.length;i++)
+        {
+            var target=wantsInput(inputs[i],page,want);
+            if(target) expect++;
+            if(target!==inputs[i].checked)
+            {
+                var t=rowInfo(inputs[i]).text.replace(/\s+/g,' ').slice(0,16);
+                return {ok:false,msg:'选项状态不符：'+(t||i)};
+            }
+        }
+        if(!expect) return {ok:false,msg:'答案不在当前选项里：'+want};
+        return {ok:true};
     }
 
     async function applyAnswer(page)
@@ -231,54 +336,74 @@
         var want=answers[page.no];
         if(!want) return {ok:false,msg:'缺少答案'};
         if(!getInputs().length) return {ok:false,msg:'未找到选项控件'};
-        var isMulti=page.type.indexOf('多选')>=0;
-        for(var round=0;round<12;round++)
+        if(isJudgeType(page.type)&&want!=='对'&&want!=='错') return {ok:false,msg:'判断题答案应为对/错：'+want};
+        var multi=isMultiType(page.type);
+        if(!multi&&!isJudgeType(page.type)&&want.length>1) return {ok:false,msg:'单选题收到多个答案：'+want};
+        for(var round=0;round<16;round++)
         {
             var inputs=getInputs();
             var wrong=inputs.filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; });
             if(!wrong.length)
             {
-                await sleep(350);
-                var again=getInputs();
-                var remain=again.filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; });
-                if(!remain.length) return {ok:true};
-                inputs=again;
-                wrong=remain;
+                await sleep(multi?700:450);
+                var chk=checkCurrentAnswer(page,want);
+                if(chk.ok) return {ok:true};
+                inputs=getInputs();
+                wrong=inputs.filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; });
+                if(!wrong.length) return {ok:false,msg:chk.msg};
             }
             var target=wrong[0];
-            if(!isMulti)
+            if(!multi)
             {
                 var hit=wrong.filter(function(inp){ return wantsInput(inp,page,want); });
                 if(hit.length) target=hit[0];
             }
             target.click();
-            await sleep(isMulti?260:180);
+            await sleep(multi?300:200);
         }
-        var rest=getInputs().filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; }).length;
-        return rest?{ok:false,msg:'有 '+rest+' 个选项没点中'}:{ok:true};
+        var chk2=checkCurrentAnswer(page,want);
+        return chk2.ok?{ok:true}:{ok:false,msg:chk2.msg||'选项没有全部点中'};
     }
 
-    async function bounceAndVerify()
+    async function verifySavedAnswers(nos,activeMode)
     {
-        for(var i=0;i<3;i++)
+        var sorted=nos.slice().sort(function(a,b){ return a-b; });
+        for(var i=0;i<sorted.length;i++)
         {
-            var pg=readProgress();
-            if(pg&&pg.done>=pg.total) return true;
-            var cur=readPage();
-            if(!cur) return false;
-            var prev=findBtn('上一题');
-            if(!prev) return false;
-            prev.click();
-            var p2=await waitQuestionChange(cur.no,4000);
-            await sleep(300);
-            var nx=findBtn('下一题');
-            if(!nx) return false;
-            nx.click();
-            await waitQuestionChange(p2?p2.no:cur.no-1,4000);
-            await sleep(400);
+            if(mode!==activeMode) return {ok:false,stopped:true,msg:'已停止'};
+            var n=sorted[i];
+            var want=answers[n];
+            if(!want) continue;
+            render('逐题核对保存：'+n+'/'+sorted[sorted.length-1]);
+            var ok=await gotoQuestionByCard(n);
+            if(!ok) return {ok:false,msg:'无法跳回第'+n+'题核对'};
+            var chk=null,page=null;
+            for(var t=0;t<8;t++)
+            {
+                await sleep(300);
+                page=readPage();
+                if(!page||page.no!==n) continue;
+                chk=checkCurrentAnswer(page,want);
+                if(chk.ok) break;
+            }
+            if(!chk||!chk.ok) return {ok:false,msg:'第'+n+'题核对失败：'+(chk?chk.msg:'页面未加载')};
         }
-        var pg2=readProgress();
-        return !!pg2&&pg2.done>=pg2.total;
+        return {ok:true};
+    }
+
+    async function waitBtnAny(labels,timeout)
+    {
+        var t0=Date.now();
+        while(Date.now()-t0<timeout)
+        {
+            for(var i=0;i<labels.length;i++)
+            {
+                var b=findBtn(labels[i]);
+                if(b) return b;
+            }
+            await sleep(200);
+        }
+        return null;
     }
 
     async function submitExam()
@@ -298,16 +423,25 @@
         render('正在自动交卷…');
         var rawConfirm=W.confirm;
         W.confirm=function(){ return true; };
-        btn.click();
-        await sleep(700);
-        var ok=findBtn('确定')||findBtn('确认')||findBtn('确认交卷')||findBtn('提交');
-        if(ok)
+        try
         {
+            btn.click();
+            var ok=await waitBtnAny(['确定','确认','确认交卷','提交'],4000);
+            if(!ok)
+            {
+                render('已点交卷但未找到确认按钮，请手动确认');
+                return;
+            }
             ok.click();
-            await sleep(800);
+            await sleep(1200);
+            var txt=document.body.innerText.replace(/\s+/g,'');
+            if(/交卷成功|提交成功|已交卷|查看试卷|成绩/.test(txt)) render('已自动交卷，请查看页面结果');
+            else render('已点击确认交卷，但未检测到成功提示，请手动确认');
         }
-        W.confirm=rawConfirm;
-        render('已自动交卷，请查看页面结果');
+        finally
+        {
+            W.confirm=rawConfirm;
+        }
     }
 
     function savePage(p)
@@ -321,17 +455,18 @@
     async function collectAll(activeMode)
     {
         var page=await gotoFirstQuestion();
-        if(!page) return null;
+        if(!page) return {ok:false,reason:'未找到第1题',progress:readProgress()};
         while(mode===activeMode&&page)
         {
             savePage(page);
             render('采集中：第'+page.no+'题');
             var r=await goNext(page,true);
-            if(r.status==='last') return readProgress();
-            if(r.status==='blocked') return null;
+            if(r.status==='last') return {ok:true,progress:readProgress()};
+            if(r.status==='blocked') return {ok:false,reason:'第'+page.no+'题后无法翻页',progress:readProgress()};
+            if(r.status==='skipped') return {ok:false,reason:'翻页异常：从第'+page.no+'题跳到第'+r.page.no+'题',progress:readProgress()};
             page=r.page;
         }
-        return null;
+        return {ok:false,reason:'已停止',progress:readProgress()};
     }
 
     async function runAnswer(activeMode,allowSubmit)
@@ -340,9 +475,10 @@
         var page=await gotoFirstQuestion();
         if(!page)
         {
-            render('未识别到题目');
+            render('未返回第1题，已停止');
             return;
         }
+        var doneNos=[];
         while(mode===activeMode&&page)
         {
             if(!answers[page.no])
@@ -356,23 +492,31 @@
                 render('第'+page.no+'题：'+res.msg);
                 break;
             }
+            doneNos.push(page.no);
             render('第'+page.no+'题已填');
+            if(mode!==activeMode) break;
             var r=await goNext(page,false);
             if(r.status==='last')
             {
-                render('最后一题已填，正在校验保存…');
-                var ok=await bounceAndVerify();
-                if(ok)
+                render('最后一题已填，正在逐题核对保存…');
+                var v=await verifySavedAnswers(doneNos,activeMode);
+                if(mode!==activeMode) break;
+                if(v.ok)
                 {
                     if(allowSubmit&&$('autoSubmit').checked) await submitExam();
-                    else render('全部作答完成，已保存。请核对后手动点“交卷”');
+                    else render('全部作答完成，已逐题核对保存。请核对后手动点“交卷”');
                 }
-                else render('作答完成，但保存校验没通过，请手动翻看确认');
+                else render(v.stopped?'已停止':('保存校验没通过：'+v.msg));
                 break;
             }
             if(r.status==='blocked')
             {
                 render('第'+page.no+'题后翻页失败');
+                break;
+            }
+            if(r.status==='skipped')
+            {
+                render('翻页异常：第'+page.no+'题直接跳到了第'+r.page.no+'题，已停止');
                 break;
             }
             page=r.page;
@@ -427,10 +571,10 @@
                     {
                         var j=JSON.parse(res.responseText);
                         var msg=j.choices&&j.choices[0]&&j.choices[0].message;
-                        var content=msg&&(msg.content||msg.reasoning_content);
+                        var content=msg&&msg.content;
                         if(!content)
                         {
-                            reject(new Error('返回中没有答案内容'));
+                            reject(new Error(msg&&msg.reasoning_content?'只有思考内容，没有最终答案':'返回中没有答案内容'));
                             return;
                         }
                         resolve(String(content).replace(/```[a-zA-Z]*/g,'').replace(/[`*#]/g,'').trim());
@@ -488,10 +632,15 @@
         try
         {
             render('AI 作答：正在采集题目…');
-            var pr=await collectAll('ai');
+            var cr=await collectAll('ai');
             if(mode!=='ai') return;
+            if(!cr||!cr.ok)
+            {
+                render('采集失败：'+(cr?cr.reason:'未知原因'));
+                return;
+            }
             var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
-            var total=pr?pr.total:nos.length;
+            var total=(cr.progress&&cr.progress.total)?cr.progress.total:nos.length;
             if(!nos.length||nos.length<total)
             {
                 render('题目没采全（'+nos.length+'/'+total+'），请手动翻看后重试');
@@ -546,7 +695,9 @@
 
     function parseAnswers(s)
     {
-        s=toHalf(s||'').toUpperCase().replace(/[`*#]/g,'').replace(/(\d+)\s*[.．:：、\-]\s*(?=[A-D对错正确误√×TF])/g,'$1');
+        s=toHalf(s||'').toUpperCase().replace(/[`*#]/g,'');
+        s=s.replace(/(\d+)\s*[:：.．\-、]?\s*([A-H](?:\s*[,，、/]\s*[A-H])+)(?![\w\u4e00-\u9fa5])/g,function(m,n,letters){ return n+letters.replace(/[^A-H]/g,''); });
+        s=s.replace(/(\d+)\s*[.．:：、\-]\s*(?=[A-H对错正确误√×TF])/g,'$1');
         var map={},bad=[];
         var tokens=s.split(/[\s,;，；、|]+/);
         for(var i=0;i<tokens.length;i++)
@@ -557,7 +708,7 @@
             var rg=item.match(/^(\d+)[-~—](\d+)$/);
             if(rg)
             {
-                var next=tokens[i+1]&&tokens[i+1].match(/^([A-D]+|对|错|正确|错误|√|×|T|F)$/);
+                var next=tokens[i+1]&&tokens[i+1].match(/^([A-H]+|对|错|正确|错误|√|×|T|F)$/);
                 if(next)
                 {
                     for(var n=+rg[1];n<=+rg[2];n++) map[n]=normAns(next[1]);
@@ -565,29 +716,25 @@
                     continue;
                 }
             }
-            var m=item.match(/^(\d+)[:：.．\-]?([A-D]+|对|错|正确|错误|√|×|T|F)$/);
+            var m=item.match(/^(\d+)[:：.．\-]?([A-H]+|对|错|正确|错误|√|×|T|F)$/);
             if(m) map[+m[1]]=normAns(m[2]);
             else bad.push(item);
         }
-        if(!Object.keys(map).length)
+        function fillMissing()
         {
-            var re=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
+            var re=/(\d+)\s*[:：.．\-、]?\s*([A-H]{1,8}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
             var mm;
             while((mm=re.exec(s)))
             {
                 if(!map[+mm[1]]) map[+mm[1]]=normAns(mm[2]);
             }
+        }
+        if(!Object.keys(map).length)
+        {
+            fillMissing();
             if(Object.keys(map).length) bad=[];
         }
-        else
-        {
-            var re2=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
-            var mm2;
-            while((mm2=re2.exec(s)))
-            {
-                if(!map[+mm2[1]]) map[+mm2[1]]=normAns(mm2[2]);
-            }
-        }
+        else fillMissing();
         return {map:map,bad:bad};
     }
 
@@ -623,7 +770,7 @@
         +'.row{display:flex;align-items:center;gap:6px;margin:2px 0 4px;}'
         +'.row span{font-size:12px;color:#9aa4b2;white-space:nowrap;}'
         +'</style>'
-        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.3</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.4</b><button id="toggle" title="折叠">－</button></div>'
         +'<div class="body">'
         +'<div id="status">已采集 0 题</div>'
         +'<button id="ai" class="green">AI 一键作答</button>'
@@ -814,11 +961,15 @@
         render('自动采集中…');
         try
         {
-            var pr=await collectAll('collect');
+            var cr=await collectAll('collect');
             if(mode!=='collect') return;
             var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
-            if(pr) render('采集完成，共 '+nos.length+' 题（全卷 '+pr.total+' 题）');
-            else render('采集中断，请查看页面后重试');
+            if(cr&&cr.ok)
+            {
+                var total=(cr.progress&&cr.progress.total)?cr.progress.total:nos.length;
+                render('采集完成，共 '+nos.length+' 题（全卷 '+total+' 题）');
+            }
+            else render('采集中断：'+(cr?cr.reason:'未知原因')+'（已采集 '+nos.length+' 题）');
         }
         catch(e){ render('出错：'+e.message); }
         finally { if(mode==='collect') mode='idle'; }
