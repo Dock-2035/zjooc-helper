@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         在浙学·整卷采集与自动作答
+// @name         在浙学答题助手
 // @namespace    local.zjooc.helper
-// @version      3.6
-// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷；采集与复制合并，带运行日志页面
+// @version      3.7
+// @description  在浙学章节测试：整卷采集与复制、AI 一键作答、自动填涂与校验；页内可折叠日志悬浮窗、考前准备一键检测；默认不自动交卷
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
@@ -25,6 +25,10 @@
     var CFGKEY='zjooc_quiz_cfg';
     var LOGKEY='zjooc_helper_log';
     var LOGMAX=300;
+    var VER='3.7';
+    var UPDATE_URL='https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js';
+    var LOCAL_GRANTS=['GM_xmlhttpRequest','GM_setClipboard','unsafeWindow'];
+    var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','*'];
     var store={ts:Date.now(),items:{}};
     var cfg={provider:'ark',base:'https://ark.cn-beijing.volces.com/api/v3',model:'',key:'',effort:'mid',aimode:'direct'};
     var mode='idle';
@@ -97,7 +101,8 @@
         try
         {
             var b=root.getElementById('openLog');
-            if(b) b.textContent='查看完整日志（'+readLogs().length+'）';
+            if(b) b.textContent='查看日志悬浮窗（'+readLogs().length+'）';
+            renderLogList();
         }
         catch(e){}
     }
@@ -252,6 +257,13 @@
                 if(el.getClientRects().length===0) continue;
                 var b=el.closest('button,a')||el;
                 if(b.disabled||b.getAttribute('aria-disabled')==='true'||/is-disabled/.test(b.className||'')) return null;
+                if(b.tagName==='A')
+                {
+                    var href=b.getAttribute('href')||'';
+                    var target=b.getAttribute('target')||'';
+                    if((target&&target!=='_self')||b.hasAttribute('download')) return null;
+                    if((/^(https?:)?\/\//i.test(href)&&href.indexOf(location.host)<0)||/^(mailto:|tel:)/i.test(href)) return null;
+                }
                 return b;
             }
         }
@@ -913,97 +925,202 @@
         return nos.map(function(n){ return '【第'+n+'题】\n'+store.items[n].text; }).join('\n\n');
     }
 
-    function openLogPage()
+    function renderLogList()
     {
-        var win=null;
-        try { win=W.open('about:blank','zjooc_helper_log'); } catch(e){}
-        if(!win)
+        try
         {
-            try { win=window.open('about:blank','zjooc_helper_log'); } catch(e){}
-        }
-        if(!win)
-        {
-            addLog('日志','浏览器拦截了日志页面','warn');
-            render('浏览器拦截了日志页面，请允许弹出窗口后重试');
-            return;
-        }
-        var doc=win.document;
-        doc.open();
-        doc.write('<!doctype html><html><head><meta charset="utf-8"><title>答题助手 · 运行日志</title><style>'
-            +'*{box-sizing:border-box;}'
-            +'body{margin:0;background:#0f141c;color:#dbe4f0;font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}'
-            +'header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px;background:#1b2230;border-bottom:1px solid #334155;}'
-            +'header h1{font-size:16px;margin:0 8px 0 0;white-space:nowrap;}'
-            +'#count{color:#94a3b8;font-size:12px;margin-right:auto;white-space:nowrap;}'
-            +'button{padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#f1f5f9;cursor:pointer;font-size:13px;}'
-            +'button:hover{filter:brightness(1.12);}'
-            +'main{padding:12px 18px 30px;max-width:1180px;margin:0 auto;}'
-            +'.empty{padding:70px 0;text-align:center;color:#64748b;}'
-            +'.row{display:grid;grid-template-columns:150px 54px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid #1e293b;align-items:start;}'
-            +'.t{color:#94a3b8;font:12px/1.7 ui-monospace,Consolas,monospace;white-space:nowrap;}'
-            +'.tag{display:inline-block;padding:1px 6px;border-radius:99px;background:#273449;color:#93c5fd;font-size:12px;text-align:center;}'
-            +'.msg{white-space:pre-wrap;word-break:break-word;}'
-            +'.ok .msg{color:#86efac;} .warn .msg{color:#fcd34d;} .error .msg{color:#fca5a5;}'
-            +'</style></head><body><header><h1>答题助手 · 运行日志</h1><span id="count"></span>'
-            +'<button id="copyAll">复制全部日志</button><button id="refresh">刷新</button><button id="clearAll">清空日志</button></header>'
-            +'<main id="list"></main></body></html>');
-        doc.close();
-        var listEl=doc.getElementById('list');
-        var countEl=doc.getElementById('count');
-        var copyBtn=doc.getElementById('copyAll');
-        var refreshBtn=doc.getElementById('refresh');
-        var clearBtn=doc.getElementById('clearAll');
-        function renderList()
-        {
+            var list=root.getElementById('logList');
+            var cnt=root.getElementById('logCount');
+            if(!list) return;
             var arr=readLogs();
-            countEl.textContent='共 '+arr.length+' 条（最多保留 '+LOGMAX+' 条）';
-            listEl.textContent='';
+            if(cnt) cnt.textContent='共 '+arr.length+' 条';
+            list.textContent='';
             if(!arr.length)
             {
-                var empty=doc.createElement('div');
-                empty.className='empty';
+                var empty=document.createElement('div');
+                empty.className='lw-empty';
                 empty.textContent='暂无日志';
-                listEl.appendChild(empty);
+                list.appendChild(empty);
                 return;
             }
             arr.slice().reverse().forEach(function(e)
             {
-                var row=doc.createElement('div');
-                row.className='row '+(e.level||'info');
-                var t=doc.createElement('div');
-                t.className='t';
+                var row=document.createElement('div');
+                row.className='logitem '+(e.level||'info');
+                var t=document.createElement('div');
+                t.className='logtime';
                 t.textContent=timeStr(e.ts);
-                var tag=doc.createElement('div');
-                tag.className='tag';
+                var tag=document.createElement('div');
+                tag.className='logtag';
                 tag.textContent=e.tag||'操作';
-                var msg=doc.createElement('div');
-                msg.className='msg';
+                var msg=document.createElement('div');
+                msg.className='logmsg';
                 msg.textContent=e.msg||'';
                 row.appendChild(t);
                 row.appendChild(tag);
                 row.appendChild(msg);
-                listEl.appendChild(row);
+                list.appendChild(row);
             });
         }
-        renderList();
-        copyBtn.onclick=function()
+        catch(e){}
+    }
+
+    function openLogWindow()
+    {
+        var w=root.getElementById('logWin');
+        if(!w) return;
+        w.classList.remove('hidden');
+        w.classList.remove('collapsed');
+        var tg=root.getElementById('lwToggle');
+        if(tg){ tg.textContent='－'; tg.title='折叠'; }
+        renderLogList();
+    }
+
+    function httpGetText(url,timeout)
+    {
+        return new Promise(function(resolve,reject)
         {
-            var text=readLogs().slice().reverse().map(formatLogLine).join('\n');
-            copyPlain(text).then(function(ok)
-            {
-                copyBtn.textContent=ok?'已复制':'复制失败';
-                setTimeout(function(){ try { copyBtn.textContent='复制全部日志'; } catch(e){} },1500);
+            if(typeof GM_xmlhttpRequest!=='function'){ reject(new Error('GM_xmlhttpRequest 权限不可用')); return; }
+            GM_xmlhttpRequest({
+                method:'GET',
+                url:url,
+                timeout:timeout||12000,
+                nocache:true,
+                onload:function(res)
+                {
+                    if(res.status>=200&&res.status<300) resolve(String(res.responseText||''));
+                    else reject(new Error('HTTP '+res.status));
+                },
+                onerror:function(){ reject(new Error('网络请求失败')); },
+                ontimeout:function(){ reject(new Error('请求超时')); }
             });
-        };
-        refreshBtn.onclick=renderList;
-        clearBtn.onclick=function()
+        });
+    }
+
+    function parseVersionMeta(text)
+    {
+        var meta={version:'',name:'',grants:[],connects:[]};
+        var lines=String(text||'').split(/\r?\n/);
+        for(var i=0;i<Math.min(lines.length,80);i++)
         {
-            if(!win.confirm('确定清空全部日志？')) return;
-            writeLogs([]);
-            renderList();
-            updateLogCount();
-        };
-        try { win.focus(); } catch(e){}
+            var m=lines[i].match(/^\s*\/\/\s*@(\w+)\s+(.*)$/);
+            if(!m) continue;
+            var k=m[1];
+            var v=m[2].trim();
+            if(k==='version') meta.version=v;
+            else if(k==='name') meta.name=v;
+            else if(k==='grant') meta.grants.push(v);
+            else if(k==='connect') meta.connects.push(v);
+        }
+        return meta;
+    }
+
+    function verParts(v)
+    {
+        return String(v||'0').split('.').map(function(n){ return parseInt(n,10)||0; });
+    }
+
+    function isNewerVersion(a,b)
+    {
+        var x=verParts(a),y=verParts(b);
+        var n=Math.max(x.length,y.length);
+        for(var i=0;i<n;i++)
+        {
+            if((x[i]||0)>(y[i]||0)) return true;
+            if((x[i]||0)<(y[i]||0)) return false;
+        }
+        return false;
+    }
+
+    function renderPrep(items)
+    {
+        var box=root.getElementById('prepResult');
+        if(!box) return;
+        box.textContent='';
+        if(!items.length) return;
+        items.forEach(function(it)
+        {
+            var d=document.createElement('div');
+            d.className='prep-line '+(it.level||'info');
+            var mark=it.level==='ok'?'✓ ':it.level==='warn'?'⚠ ':it.level==='error'?'✗ ':'• ';
+            d.textContent=mark+it.msg;
+            box.appendChild(d);
+        });
+    }
+
+    async function runPreCheck()
+    {
+        if(prepBusy) return;
+        prepBusy=true;
+        var btn=root.getElementById('prepCheck');
+        if(btn){ btn.disabled=true; btn.textContent='检测中…'; }
+        renderPrep([{level:'info',msg:'正在检测，请稍候…（不会打开任何页面）'}]);
+        var items=[];
+        var hasError=false;
+        function push(level,msg){ items.push({level:level,msg:msg}); if(level==='error') hasError=true; }
+        try
+        {
+            var p=readPage();
+            if(isValidPage(p))
+            {
+                var pg=readProgress();
+                push('ok','答题页已识别：第 '+p.no+' 题'+(pg?'（进度 '+pg.done+'/'+pg.total+'）':''));
+            }
+            else push('warn','当前页未识别到完整题目，请确认已打开在浙学章节测试答题页');
+            var gi=(typeof GM_info!=='undefined'&&GM_info&&GM_info.script)?GM_info.script:null;
+            var curVer=gi&&gi.version?gi.version:VER;
+            push('ok','当前脚本：'+((gi&&gi.name)||'在浙学答题助手')+' v'+curVer);
+            var actualGrants=gi&&Array.isArray(gi.grant)?gi.grant:LOCAL_GRANTS;
+            var missing=LOCAL_GRANTS.filter(function(g){ return actualGrants.indexOf(g)<0; });
+            if(missing.length) push('error','脚本声明的权限中缺少：'+missing.join('、'));
+            if(typeof GM_xmlhttpRequest!=='function') push('error','GM_xmlhttpRequest 不可用（接口请求会失败）');
+            if(typeof GM_setClipboard!=='function') push('warn','GM_setClipboard 不可用（复制将尝试页面内备用方式）');
+            if(typeof GM_xmlhttpRequest==='function'&&typeof GM_setClipboard==='function') push('ok','当前权限可用：GM_xmlhttpRequest + GM_setClipboard');
+            push('ok','日志悬浮窗与考前检测均在当前页内，脚本不会调用 window.open');
+            var base=root.getElementById('base').value.trim();
+            var model=root.getElementById('model').value.trim();
+            var key=root.getElementById('key').value.trim();
+            if(base&&model&&key) push('ok','接口配置已填完整（不显示 Key，也不发测试请求）');
+            else push('warn','接口配置未填完整：地址、模型、Key 缺必填项（只用采集/手动填涂可忽略）');
+            if(root.getElementById('autoSubmit').checked) push('warn','自动交卷已勾选（危险！考试时建议关闭）');
+            else push('ok','自动交卷默认关闭');
+            push('info','脚本无法读取篡改猴管理面板里的待确认提示；考前请自己到篡改猴确认一次（本检测不会跳转）');
+            try
+            {
+                var remoteText=await httpGetText(UPDATE_URL+'?t='+Date.now(),12000);
+                var meta=parseVersionMeta(remoteText);
+                if(meta.version&&isNewerVersion(meta.version,curVer)) push('warn','GitHub 最新版为 v'+meta.version+'，当前为 v'+curVer+'；更新前先确认权限，考试中不要更新');
+                else if(meta.version&&meta.version===curVer) push('ok','GitHub 最新版与当前一致（v'+meta.version+'）');
+                else if(meta.version) push('info','更新源缓存显示 v'+meta.version+'，当前为 v'+curVer+'；已按当前版本检查权限');
+                var newGrants=meta.grants.filter(function(g){ return actualGrants.indexOf(g)<0; });
+                var localConnects=gi&&Array.isArray(gi.connect)?gi.connect:LOCAL_CONNECTS;
+                var newConnects=meta.connects.filter(function(c){ return localConnects.indexOf(c)<0; });
+                if(newGrants.length) push('warn','GitHub 最新版新增权限：'+newGrants.join('、')+'，可能触发篡改猴确认，考前先手动确认');
+                else push('ok','GitHub 最新版没有新增 @grant 权限');
+                if(newConnects.length&&localConnects.indexOf('*')<0) push('warn','GitHub 最新版新增 @connect：'+newConnects.join('、'));
+                else push('ok','网络权限清单无新增需要确认的项');
+            }
+            catch(e)
+            {
+                push('warn','无法检查 GitHub 最新版权限（'+e.message+'），请考前手动检查篡改猴');
+            }
+            renderPrep(items);
+            var summary=hasError?'发现未就绪项，请看考前准备结果':'考前检测完成，请看考前准备结果';
+            addLog('考前','一键检测完成：'+items.map(function(it){ return (it.level==='ok'?'✓':it.level==='warn'?'⚠':it.level==='error'?'✗':'•')+it.msg; }).join('；'),hasError?'error':'ok');
+            render(summary);
+        }
+        catch(e)
+        {
+            push('error','检测出错：'+e.message);
+            renderPrep(items);
+            addLog('考前','检测出错：'+e.message,'error');
+            render('考前检测出错：'+e.message);
+        }
+        finally
+        {
+            prepBusy=false;
+            if(btn){ btn.disabled=false; btn.textContent='一键检测考前状态'; }
+        }
     }
 
     var host=document.createElement('div');
@@ -1048,8 +1165,33 @@
         +'.grid2{display:flex;gap:6px;}'
         +'.grid2 button{flex:1;min-width:0;}'
         +'.logbtn{background:#334155;margin-top:2px;}'
+        +'.prep-line{margin:3px 0;font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-word;color:#cbd5e1;}'
+        +'.prep-line.ok{color:#86efac;}'
+        +'.prep-line.warn{color:#fbbf24;}'
+        +'.prep-line.error{color:#fca5a5;}'
+        +'#prepResult{margin-top:4px;}'
+        +'#prepCheck{background:#0f766e;}'
+        +'.logwin{position:fixed;right:310px;top:12px;width:460px;max-width:calc(100vw - 24px);max-height:70vh;display:flex;flex-direction:column;border-radius:10px;background:#0f141c;color:#dbe4f0;font:12px/1.5 sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.5);border:1px solid #334155;z-index:2147483646;}'
+        +'.logwin.hidden{display:none;}'
+        +'.logwin.collapsed{width:230px;}'
+        +'.logwin.collapsed .lw-body{display:none;}'
+        +'.lw-head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#1b2230;border-radius:10px 10px 0 0;cursor:move;user-select:none;touch-action:none;}'
+        +'.logwin.collapsed .lw-head{border-radius:10px;}'
+        +'.lw-head b{font-size:13px;white-space:nowrap;}'
+        +'#logCount{color:#94a3b8;font-size:11px;margin-right:auto;white-space:nowrap;}'
+        +'.lw-head button{width:auto;margin:0;padding:1px 7px;font-size:12px;line-height:1.5;background:#475569;}'
+        +'.lw-body{padding:8px;display:flex;flex-direction:column;min-height:0;}'
+        +'.lw-actions{display:flex;gap:6px;margin:0 0 6px;}'
+        +'.lw-actions button{width:auto;flex:1;margin:0;padding:5px 6px;background:#334155;}'
+        +'#logList{overflow:auto;max-height:calc(70vh - 92px);}'
+        +'.logitem{display:grid;grid-template-columns:123px 42px 1fr;gap:6px;padding:5px 0;border-bottom:1px solid #1e293b;align-items:start;}'
+        +'.logtime{color:#94a3b8;font:11px/1.6 ui-monospace,Consolas,monospace;white-space:nowrap;}'
+        +'.logtag{display:inline-block;padding:1px 5px;border-radius:99px;background:#273449;color:#93c5fd;font-size:11px;text-align:center;}'
+        +'.logmsg{color:#cbd5e1;white-space:pre-wrap;word-break:break-word;}'
+        +'.logitem.ok .logmsg{color:#86efac;} .logitem.warn .logmsg{color:#fcd34d;} .logitem.error .logmsg{color:#fca5a5;}'
+        +'.lw-empty{padding:30px 0;text-align:center;color:#64748b;}'
         +'</style>'
-        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.6</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>在浙学答题助手 3.7</b><button id="toggle" title="折叠">－</button></div>'
         +'<div class="body">'
         +'<button id="ai" class="green main">AI 一键作答（自动填完·默认不交卷）</button>'
         +'<div id="status">就绪，直接点上面的「AI 一键作答」</div>'
@@ -1061,6 +1203,11 @@
         +'<div class="row"><span>思考强度</span><select id="effort"><option value="off">关闭</option><option value="low">低</option><option value="mid">中</option><option value="high">高</option></select></div>'
         +'<div class="hint">只存本机，平时不用动；换 Key 或模型时才改。</div>'
         +'<button id="saveCfg" class="gray">保存接口设置</button>'
+        +'</div></details>'
+        +'<details id="prepBox" class="box"><summary>考前准备（一键检测）</summary><div class="sec">'
+        +'<button id="prepCheck" class="gray">一键检测考前状态</button>'
+        +'<div class="hint">只做本地和权限检查，不打开任何页面；考前先点一次。</div>'
+        +'<div id="prepResult"></div>'
         +'</div></details>'
         +'<details id="advBox" class="box"><summary>高级 / 手动操作</summary><div class="sec">'
         +'<div class="subtitle">AI 出答案后</div>'
@@ -1074,10 +1221,13 @@
         +'<div class="grid2"><button id="stop" class="gray">停止当前任务</button><button id="clear" class="gray">清空采集</button></div>'
         +'<label class="danger"><input type="checkbox" id="autoSubmit"> ⚠ 作答完成后自动交卷（默认关，危险）</label>'
         +'</div></details>'
-        +'<button id="openLog" class="gray logbtn">查看完整日志（0）</button>'
-        +'</div></div>';
+        +'<button id="openLog" class="gray logbtn">查看日志悬浮窗（0）</button>'
+        +'</div></div>'
+        +'<div id="logWin" class="logwin hidden"><div class="lw-head" id="lwHead"><b>运行日志</b><span id="logCount">共 0 条</span><button id="lwToggle" title="折叠">－</button><button id="lwClose" title="关闭">×</button></div>'
+        +'<div class="lw-body" id="lwBody"><div class="lw-actions"><button id="lwCopy" class="gray">复制全部</button><button id="lwRefresh" class="gray">刷新</button><button id="lwClear" class="gray">清空</button></div><div id="logList"></div></div></div>';
 
     var $=function(id){ return root.getElementById(id); };
+    var prepBusy=false;
 
     var UIKEY='zjooc_quiz_ui';
     var ui={x:null,y:null,min:false};
@@ -1170,6 +1320,66 @@
         saveUi();
     });
     window.addEventListener('resize',clampPos);
+
+    var logWin=$('logWin');
+    $('lwToggle').onclick=function(e)
+    {
+        e.stopPropagation();
+        var collapsed=logWin.classList.toggle('collapsed');
+        this.textContent=collapsed?'＋':'－';
+        this.title=collapsed?'展开':'折叠';
+    };
+    $('lwClose').onclick=function(e)
+    {
+        e.stopPropagation();
+        logWin.classList.add('hidden');
+    };
+    $('lwRefresh').onclick=function(){ renderLogList(); };
+    $('lwCopy').onclick=function()
+    {
+        var text=readLogs().slice().reverse().map(formatLogLine).join('\n');
+        copyPlain(text).then(function(ok)
+        {
+            var b=$('lwCopy');
+            b.textContent=ok?'已复制':'复制失败';
+            setTimeout(function(){ try { b.textContent='复制全部'; } catch(e){} },1500);
+        });
+    };
+    $('lwClear').onclick=function()
+    {
+        if(!W.confirm('确定清空全部日志？')) return;
+        writeLogs([]);
+        renderLogList();
+        updateLogCount();
+    };
+
+    var lwDrag=null;
+    $('lwHead').addEventListener('pointerdown',function(e)
+    {
+        if(e.button!==0||e.target.closest('button')) return;
+        var r=logWin.getBoundingClientRect();
+        lwDrag={dx:e.clientX-r.left,dy:e.clientY-r.top};
+        logWin.style.left=r.left+'px';
+        logWin.style.top=r.top+'px';
+        logWin.style.right='auto';
+        this.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    $('lwHead').addEventListener('pointermove',function(e)
+    {
+        if(!lwDrag) return;
+        var w=logWin.offsetWidth||460,h=logWin.offsetHeight||300;
+        var x=Math.max(0,Math.min(e.clientX-lwDrag.dx,Math.max(0,window.innerWidth-w)));
+        var y=Math.max(0,Math.min(e.clientY-lwDrag.dy,Math.max(0,window.innerHeight-h)));
+        logWin.style.left=x+'px';
+        logWin.style.top=y+'px';
+    });
+    $('lwHead').addEventListener('pointerup',function()
+    {
+        if(!lwDrag) return;
+        lwDrag=null;
+    });
+    $('lwHead').addEventListener('pointercancel',function(){ lwDrag=null; });
 
     var notice='';
 
@@ -1353,18 +1563,18 @@
         render('已清空');
     };
 
+    $('prepCheck').onclick=function()
+    {
+        runPreCheck();
+    };
+
     $('openLog').onclick=function()
     {
-        try { openLogPage(); }
-        catch(e)
-        {
-            addLog('日志','打开日志页面失败：'+e.message,'error');
-            render('打开日志页面失败：'+e.message);
-        }
+        openLogWindow();
     };
 
     updateLogCount();
-    addLog('启动','答题助手 v3.6 已加载（试卷标识 '+String(examId).slice(-8)+'）');
+    addLog('启动','在浙学答题助手 v'+VER+' 已加载（试卷标识 '+String(examId).slice(-8)+'）');
     render();
     clampPos();
 })();
