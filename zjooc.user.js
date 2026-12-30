@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         在浙学·整卷采集与自动作答
 // @namespace    local.zjooc.helper
-// @version      3.5
-// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷；主操作置顶，接口与高级功能折叠收纳
+// @version      3.6
+// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷；采集与复制合并，带运行日志页面
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
 // @grant        unsafeWindow
 // @connect      ark.cn-beijing.volces.com
 // @connect      api.deepseek.com
@@ -22,6 +23,8 @@
     var examId=location.pathname.replace(/\/+$/,'').split('/').pop()||'default';
     var KEY='zjooc_quiz_'+examId;
     var CFGKEY='zjooc_quiz_cfg';
+    var LOGKEY='zjooc_helper_log';
+    var LOGMAX=300;
     var store={ts:Date.now(),items:{}};
     var cfg={provider:'ark',base:'https://ark.cn-beijing.volces.com/api/v3',model:'',key:'',effort:'mid',aimode:'direct'};
     var mode='idle';
@@ -60,6 +63,89 @@
     function saveCfg()
     {
         try { localStorage.setItem(CFGKEY,JSON.stringify(cfg)); } catch(e){}
+    }
+
+    function pad2(n)
+    {
+        return n<10?'0'+n:String(n);
+    }
+
+    function timeStr(ts)
+    {
+        var d=new Date(ts||Date.now());
+        return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())+' '+pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds());
+    }
+
+    function readLogs()
+    {
+        try
+        {
+            var arr=JSON.parse(localStorage.getItem(LOGKEY)||'[]');
+            if(!Array.isArray(arr)) return [];
+            return arr.filter(function(e){ return e&&typeof e==='object'&&e.ts&&e.msg!==undefined; });
+        }
+        catch(e){ return []; }
+    }
+
+    function writeLogs(arr)
+    {
+        try { localStorage.setItem(LOGKEY,JSON.stringify(arr)); } catch(e){}
+    }
+
+    function updateLogCount()
+    {
+        try
+        {
+            var b=root.getElementById('openLog');
+            if(b) b.textContent='查看完整日志（'+readLogs().length+'）';
+        }
+        catch(e){}
+    }
+
+    function addLog(tag,msg,level)
+    {
+        var arr=readLogs();
+        arr.push({ts:Date.now(),examId:examId,level:level||'info',tag:tag||'操作',msg:String(msg===undefined?'':msg)});
+        if(arr.length>LOGMAX) arr=arr.slice(arr.length-LOGMAX);
+        writeLogs(arr);
+        updateLogCount();
+    }
+
+    function formatLogLine(e)
+    {
+        return '['+timeStr(e.ts)+'] ['+(e.tag||'操作')+'] '+(e.msg||'');
+    }
+
+    function legacyCopy(t)
+    {
+        try
+        {
+            var ta=document.createElement('textarea');
+            ta.value=t;
+            ta.style.position='fixed';
+            ta.style.top='-9999px';
+            ta.style.opacity='0';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok=document.execCommand('copy');
+            ta.remove();
+            return !!ok;
+        }
+        catch(e){ return false; }
+    }
+
+    function copyPlain(t)
+    {
+        if(!t) return Promise.resolve(false);
+        if(typeof GM_setClipboard==='function')
+        {
+            try { GM_setClipboard(t,'text'); return Promise.resolve(true); } catch(e){}
+        }
+        if(navigator.clipboard&&navigator.clipboard.writeText)
+        {
+            return navigator.clipboard.writeText(t).then(function(){ return true; }).catch(function(){ return legacyCopy(t); });
+        }
+        return Promise.resolve(legacyCopy(t));
     }
 
     function sleep(ms)
@@ -368,15 +454,24 @@
     async function verifySavedAnswers(nos,activeMode)
     {
         var sorted=nos.slice().sort(function(a,b){ return a-b; });
+        addLog('核对','开始逐题回读保存校验，共 '+sorted.length+' 题');
         for(var i=0;i<sorted.length;i++)
         {
-            if(mode!==activeMode) return {ok:false,stopped:true,msg:'已停止'};
+            if(mode!==activeMode)
+            {
+                addLog('核对','保存校验被停止','warn');
+                return {ok:false,stopped:true,msg:'已停止'};
+            }
             var n=sorted[i];
             var want=answers[n];
             if(!want) continue;
             render('逐题核对保存：'+n+'/'+sorted[sorted.length-1]);
             var ok=await gotoQuestionByCard(n);
-            if(!ok) return {ok:false,msg:'无法跳回第'+n+'题核对'};
+            if(!ok)
+            {
+                addLog('核对','无法跳回第 '+n+' 题核对','error');
+                return {ok:false,msg:'无法跳回第'+n+'题核对'};
+            }
             var chk=null,page=null;
             for(var t=0;t<8;t++)
             {
@@ -386,8 +481,15 @@
                 chk=checkCurrentAnswer(page,want);
                 if(chk.ok) break;
             }
-            if(!chk||!chk.ok) return {ok:false,msg:'第'+n+'题核对失败：'+(chk?chk.msg:'页面未加载')};
+            if(!chk||!chk.ok)
+            {
+                var failMsg='第'+n+'题核对失败：'+(chk?chk.msg:'页面未加载');
+                addLog('核对',failMsg,'error');
+                return {ok:false,msg:failMsg};
+            }
+            addLog('核对','第 '+n+' 题保存校验通过','ok');
         }
+        addLog('核对','逐题保存校验通过，共 '+sorted.length+' 题','ok');
         return {ok:true};
     }
 
@@ -411,15 +513,18 @@
         var pg=readProgress();
         if(!pg||pg.done<pg.total)
         {
+            addLog('交卷','尚有未完成题目，取消自动交卷','warn');
             render('尚有未完成题目，取消自动交卷');
             return;
         }
         var btn=findBtn('交卷');
         if(!btn)
         {
+            addLog('交卷','未找到交卷按钮','error');
             render('未找到交卷按钮');
             return;
         }
+        addLog('交卷','开始自动交卷','warn');
         render('正在自动交卷…');
         var rawConfirm=W.confirm;
         W.confirm=function(){ return true; };
@@ -429,14 +534,23 @@
             var ok=await waitBtnAny(['确定','确认','确认交卷','提交'],4000);
             if(!ok)
             {
+                addLog('交卷','已点交卷但未找到确认按钮，需要手动确认','warn');
                 render('已点交卷但未找到确认按钮，请手动确认');
                 return;
             }
             ok.click();
             await sleep(1200);
             var txt=document.body.innerText.replace(/\s+/g,'');
-            if(/交卷成功|提交成功|已交卷|查看试卷|成绩/.test(txt)) render('已自动交卷，请查看页面结果');
-            else render('已点击确认交卷，但未检测到成功提示，请手动确认');
+            if(/交卷成功|提交成功|已交卷|查看试卷|成绩/.test(txt))
+            {
+                addLog('交卷','已自动交卷','ok');
+                render('已自动交卷，请查看页面结果');
+            }
+            else
+            {
+                addLog('交卷','已点击确认交卷，但未检测到成功提示，请手动确认','warn');
+                render('已点击确认交卷，但未检测到成功提示，请手动确认');
+            }
         }
         finally
         {
@@ -454,27 +568,48 @@
 
     async function collectAll(activeMode)
     {
+        addLog('采集','开始采集整卷'+(activeMode==='ai'?'（AI 一键作答）':'（手动采集并复制）'));
         var page=await gotoFirstQuestion();
-        if(!page) return {ok:false,reason:'未找到第1题',progress:readProgress()};
+        if(!page)
+        {
+            addLog('采集','未找到第 1 题','error');
+            return {ok:false,reason:'未找到第1题',progress:readProgress()};
+        }
         while(mode===activeMode&&page)
         {
             savePage(page);
+            addLog('采集','采到第 '+page.no+' 题（'+page.type+'）');
             render('采集中：第'+page.no+'题');
             var r=await goNext(page,true);
-            if(r.status==='last') return {ok:true,progress:readProgress()};
-            if(r.status==='blocked') return {ok:false,reason:'第'+page.no+'题后无法翻页',progress:readProgress()};
-            if(r.status==='skipped') return {ok:false,reason:'翻页异常：从第'+page.no+'题跳到第'+r.page.no+'题',progress:readProgress()};
+            if(r.status==='last')
+            {
+                addLog('采集','已采集到最后一题，采集结束','ok');
+                return {ok:true,progress:readProgress()};
+            }
+            if(r.status==='blocked')
+            {
+                addLog('采集','第 '+page.no+' 题后无法翻页','error');
+                return {ok:false,reason:'第'+page.no+'题后无法翻页',progress:readProgress()};
+            }
+            if(r.status==='skipped')
+            {
+                addLog('采集','翻页异常：从第 '+page.no+' 题跳到第 '+r.page.no+' 题','error');
+                return {ok:false,reason:'翻页异常：从第'+page.no+'题跳到第'+r.page.no+'题',progress:readProgress()};
+            }
             page=r.page;
         }
+        addLog('采集','采集被停止','warn');
         return {ok:false,reason:'已停止',progress:readProgress()};
     }
 
     async function runAnswer(activeMode,allowSubmit)
     {
+        addLog('填涂','开始自动填涂（'+(activeMode==='ai'?'AI 一键作答':'答案串手动填涂')+'）');
         render('准备自动作答…');
         var page=await gotoFirstQuestion();
         if(!page)
         {
+            addLog('填涂','未返回第 1 题，已停止','error');
             render('未返回第1题，已停止');
             return;
         }
@@ -483,16 +618,19 @@
         {
             if(!answers[page.no])
             {
+                addLog('填涂','缺少第 '+page.no+' 题答案，已停止','error');
                 render('缺少第'+page.no+'题答案，已停止');
                 break;
             }
             var res=await applyAnswer(page);
             if(!res.ok)
             {
+                addLog('填涂','第 '+page.no+' 题填涂失败：'+res.msg,'error');
                 render('第'+page.no+'题：'+res.msg);
                 break;
             }
             doneNos.push(page.no);
+            addLog('填涂','第 '+page.no+' 题已填并核对选项通过：'+answers[page.no],'ok');
             render('第'+page.no+'题已填');
             if(mode!==activeMode) break;
             var r=await goNext(page,false);
@@ -506,16 +644,22 @@
                     if(allowSubmit&&$('autoSubmit').checked) await submitExam();
                     else render('全部作答完成，已逐题核对保存。请核对后手动点“交卷”');
                 }
-                else render(v.stopped?'已停止':('保存校验没通过：'+v.msg));
+                else
+                {
+                    addLog('填涂',v.stopped?'已停止':'保存校验没通过：'+v.msg,'error');
+                    render(v.stopped?'已停止':('保存校验没通过：'+v.msg));
+                }
                 break;
             }
             if(r.status==='blocked')
             {
+                addLog('填涂','第 '+page.no+' 题后翻页失败','error');
                 render('第'+page.no+'题后翻页失败');
                 break;
             }
             if(r.status==='skipped')
             {
+                addLog('填涂','翻页异常：第 '+page.no+' 题直接跳到第 '+r.page.no+' 题，已停止','error');
                 render('翻页异常：第'+page.no+'题直接跳到了第'+r.page.no+'题，已停止');
                 break;
             }
@@ -625,39 +769,56 @@
         var c=readCfgFromUI();
         if(!c.base||!c.model||!c.key)
         {
+            addLog('AI','接口配置不完整（地址、模型或 Key 缺失），未开始','warn');
             $('cfgBox').open=true;
             render('请先在「接口设置」里填好 API 地址、模型和 Key');
             return;
         }
+        addLog('AI','点击 AI 一键作答：接口 '+c.provider+'，模型 '+c.model+'，思考强度 '+(c.effort==='off'?'关闭':c.effort));
         mode='ai';
         try
         {
             render('AI 作答：正在采集题目…');
             var cr=await collectAll('ai');
-            if(mode!=='ai') return;
+            if(mode!=='ai')
+            {
+                addLog('AI','流程已停止，未调用模型','warn');
+                return;
+            }
             if(!cr||!cr.ok)
             {
-                render('采集失败：'+(cr?cr.reason:'未知原因'));
+                var errReason=cr?cr.reason:'未知原因';
+                addLog('AI','采集失败：'+errReason,'error');
+                render('采集失败：'+errReason);
                 return;
             }
             var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
             var total=(cr.progress&&cr.progress.total)?cr.progress.total:nos.length;
             if(!nos.length||nos.length<total)
             {
+                addLog('AI','题目没采全（'+nos.length+'/'+total+'），已停止','error');
                 render('题目没采全（'+nos.length+'/'+total+'），请手动翻看后重试');
                 return;
             }
+            addLog('AI','采集完成，共 '+nos.length+' 题，开始请求模型');
             render('AI 思考中（'+(c.effort==='off'?'不思考':c.effort)+'），请稍候…');
             var raw=await askAI(c);
-            if(mode!=='ai') return;
+            if(mode!=='ai')
+            {
+                addLog('AI','请求返回前已停止，忽略模型返回','warn');
+                return;
+            }
+            addLog('AI','模型返回答案：'+raw.slice(0,500));
             var r=parseAnswers(raw);
             if(!Object.keys(r.map).length)
             {
+                addLog('AI','模型返回无法识别：'+raw.slice(0,120),'error');
                 render('AI 返回无法识别：'+raw.slice(0,120));
                 return;
             }
             var miss=nos.filter(function(n){ return !r.map[n]; });
             $('ans').value=nos.map(function(n){ return n+(r.map[n]||'?'); }).join(' ');
+            addLog('AI','答案解析完成：识别 '+Object.keys(r.map).length+' 题'+(miss.length?'，缺少第 '+miss.join(',')+' 题':''),miss.length?'warn':'ok');
             if(miss.length)
             {
                 render('AI 少给了第 '+miss.join(',')+' 题的答案，请检查');
@@ -665,15 +826,22 @@
             }
             if(c.aimode==='confirm')
             {
+                addLog('AI','已填入答案框，等待用户确认后手动点「用答案串自动填涂」','ok');
                 render('AI 已把答案填入答案框，请核对后点「用答案串自动填涂」');
                 return;
             }
             answers=r.map;
             await runAnswer('ai',c.aimode==='auto');
+            addLog('AI','AI 一键作答流程结束','ok');
         }
         catch(e)
         {
-            if(e.message!=='已停止') render('AI 出错：'+e.message);
+            if(e.message!=='已停止')
+            {
+                addLog('AI','AI 出错：'+e.message,'error');
+                render('AI 出错：'+e.message);
+            }
+            else addLog('AI','AI 请求已停止','warn');
         }
         finally
         {
@@ -745,6 +913,99 @@
         return nos.map(function(n){ return '【第'+n+'题】\n'+store.items[n].text; }).join('\n\n');
     }
 
+    function openLogPage()
+    {
+        var win=null;
+        try { win=W.open('about:blank','zjooc_helper_log'); } catch(e){}
+        if(!win)
+        {
+            try { win=window.open('about:blank','zjooc_helper_log'); } catch(e){}
+        }
+        if(!win)
+        {
+            addLog('日志','浏览器拦截了日志页面','warn');
+            render('浏览器拦截了日志页面，请允许弹出窗口后重试');
+            return;
+        }
+        var doc=win.document;
+        doc.open();
+        doc.write('<!doctype html><html><head><meta charset="utf-8"><title>答题助手 · 运行日志</title><style>'
+            +'*{box-sizing:border-box;}'
+            +'body{margin:0;background:#0f141c;color:#dbe4f0;font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}'
+            +'header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px;background:#1b2230;border-bottom:1px solid #334155;}'
+            +'header h1{font-size:16px;margin:0 8px 0 0;white-space:nowrap;}'
+            +'#count{color:#94a3b8;font-size:12px;margin-right:auto;white-space:nowrap;}'
+            +'button{padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#f1f5f9;cursor:pointer;font-size:13px;}'
+            +'button:hover{filter:brightness(1.12);}'
+            +'main{padding:12px 18px 30px;max-width:1180px;margin:0 auto;}'
+            +'.empty{padding:70px 0;text-align:center;color:#64748b;}'
+            +'.row{display:grid;grid-template-columns:150px 54px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid #1e293b;align-items:start;}'
+            +'.t{color:#94a3b8;font:12px/1.7 ui-monospace,Consolas,monospace;white-space:nowrap;}'
+            +'.tag{display:inline-block;padding:1px 6px;border-radius:99px;background:#273449;color:#93c5fd;font-size:12px;text-align:center;}'
+            +'.msg{white-space:pre-wrap;word-break:break-word;}'
+            +'.ok .msg{color:#86efac;} .warn .msg{color:#fcd34d;} .error .msg{color:#fca5a5;}'
+            +'</style></head><body><header><h1>答题助手 · 运行日志</h1><span id="count"></span>'
+            +'<button id="copyAll">复制全部日志</button><button id="refresh">刷新</button><button id="clearAll">清空日志</button></header>'
+            +'<main id="list"></main></body></html>');
+        doc.close();
+        var listEl=doc.getElementById('list');
+        var countEl=doc.getElementById('count');
+        var copyBtn=doc.getElementById('copyAll');
+        var refreshBtn=doc.getElementById('refresh');
+        var clearBtn=doc.getElementById('clearAll');
+        function renderList()
+        {
+            var arr=readLogs();
+            countEl.textContent='共 '+arr.length+' 条（最多保留 '+LOGMAX+' 条）';
+            listEl.textContent='';
+            if(!arr.length)
+            {
+                var empty=doc.createElement('div');
+                empty.className='empty';
+                empty.textContent='暂无日志';
+                listEl.appendChild(empty);
+                return;
+            }
+            arr.slice().reverse().forEach(function(e)
+            {
+                var row=doc.createElement('div');
+                row.className='row '+(e.level||'info');
+                var t=doc.createElement('div');
+                t.className='t';
+                t.textContent=timeStr(e.ts);
+                var tag=doc.createElement('div');
+                tag.className='tag';
+                tag.textContent=e.tag||'操作';
+                var msg=doc.createElement('div');
+                msg.className='msg';
+                msg.textContent=e.msg||'';
+                row.appendChild(t);
+                row.appendChild(tag);
+                row.appendChild(msg);
+                listEl.appendChild(row);
+            });
+        }
+        renderList();
+        copyBtn.onclick=function()
+        {
+            var text=readLogs().slice().reverse().map(formatLogLine).join('\n');
+            copyPlain(text).then(function(ok)
+            {
+                copyBtn.textContent=ok?'已复制':'复制失败';
+                setTimeout(function(){ try { copyBtn.textContent='复制全部日志'; } catch(e){} },1500);
+            });
+        };
+        refreshBtn.onclick=renderList;
+        clearBtn.onclick=function()
+        {
+            if(!win.confirm('确定清空全部日志？')) return;
+            writeLogs([]);
+            renderList();
+            updateLogCount();
+        };
+        try { win.focus(); } catch(e){}
+    }
+
     var host=document.createElement('div');
     host.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;';
     document.documentElement.appendChild(host);
@@ -786,8 +1047,9 @@
         +'.row select{flex:1;margin:0;}'
         +'.grid2{display:flex;gap:6px;}'
         +'.grid2 button{flex:1;min-width:0;}'
+        +'.logbtn{background:#334155;margin-top:2px;}'
         +'</style>'
-        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.5</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.6</b><button id="toggle" title="折叠">－</button></div>'
         +'<div class="body">'
         +'<button id="ai" class="green main">AI 一键作答（自动填完·默认不交卷）</button>'
         +'<div id="status">就绪，直接点上面的「AI 一键作答」</div>'
@@ -806,12 +1068,13 @@
         +'<label class="plain"><input type="radio" name="aimode" value="confirm"> 先只出答案，确认后再填</label>'
         +'<label class="plain"><input type="radio" name="aimode" value="auto"> 填完并按下方“自动交卷”勾选决定</label>'
         +'<div class="subtitle">手动流程</div>'
-        +'<div class="grid2"><button id="collect" class="gray">采集整卷</button><button id="copy" class="gray">复制题目</button></div>'
+        +'<button id="collect" class="gray">采集整卷并复制题目</button>'
         +'<textarea id="ans" placeholder="答案串，如：1A 2B 3错 6ABCD"></textarea>'
         +'<button id="fill">用答案串自动填涂</button>'
         +'<div class="grid2"><button id="stop" class="gray">停止当前任务</button><button id="clear" class="gray">清空采集</button></div>'
         +'<label class="danger"><input type="checkbox" id="autoSubmit"> ⚠ 作答完成后自动交卷（默认关，危险）</label>'
         +'</div></details>'
+        +'<button id="openLog" class="gray logbtn">查看完整日志（0）</button>'
         +'</div></div>';
 
     var $=function(id){ return root.getElementById(id); };
@@ -921,7 +1184,7 @@
         $('status').textContent=lines.join('\n');
     }
 
-    W.alert=function(msg){ render('页面提示：'+msg); };
+    W.alert=function(msg){ addLog('提示','页面弹窗：'+msg,'warn'); render('页面提示：'+msg); };
 
     var provLabels={ark:'火山方舟（豆包）',qwen:'通义千问（百炼）',deepseek:'DeepSeek',custom:'OpenAI 兼容（自定义）'};
     function updateCfgSummary()
@@ -981,21 +1244,30 @@
 
     $('saveCfg').onclick=function()
     {
-        readCfgFromUI();
+        var saved=readCfgFromUI();
         var ok=updateCfgSummary();
         if(ok) $('cfgBox').open=false;
+        addLog('配置','保存接口设置：'+saved.provider+' / '+saved.model+'（Key 不写入日志）',ok?'ok':'warn');
         render(ok?'接口设置已保存到本机':'接口还没填完整：地址、模型、Key 都要填');
     };
 
     $('ai').onclick=function()
     {
-        if(mode!=='idle') return;
-        runAI().catch(function(e){ if(mode==='ai') mode='idle'; render('AI 出错：'+e.message); });
+        if(mode!=='idle')
+        {
+            addLog('操作','点击 AI 一键作答被忽略：当前有任务正在运行','warn');
+            return;
+        }
+        runAI().catch(function(e){ if(mode==='ai') mode='idle'; addLog('AI','AI 出错：'+e.message,'error'); render('AI 出错：'+e.message); });
     };
 
     $('collect').onclick=async function()
     {
-        if(mode!=='idle') return;
+        if(mode!=='idle')
+        {
+            addLog('操作','点击采集整卷并复制被忽略：当前有任务正在运行','warn');
+            return;
+        }
         mode='collect';
         render('自动采集中…');
         try
@@ -1006,24 +1278,61 @@
             if(cr&&cr.ok)
             {
                 var total=(cr.progress&&cr.progress.total)?cr.progress.total:nos.length;
-                render('采集完成，共 '+nos.length+' 题（全卷 '+total+' 题）');
+                addLog('采集','采集完成，共 '+nos.length+' 题（全卷 '+total+' 题），开始复制题目','ok');
+                render('采集完成，共 '+nos.length+' 题，正在复制题目…');
+                var txt=buildText();
+                var copied=await copyPlain(txt);
+                if(copied)
+                {
+                    addLog('复制','已复制全部题目，共 '+nos.length+' 题','ok');
+                    render('采集完成，共 '+nos.length+' 题，已复制到剪贴板（全卷 '+total+' 题）');
+                }
+                else
+                {
+                    addLog('复制','采集完成，但自动复制失败','error');
+                    render('采集完成，共 '+nos.length+' 题，但自动复制失败');
+                }
             }
-            else render('采集中断：'+(cr?cr.reason:'未知原因')+'（已采集 '+nos.length+' 题）');
+            else
+            {
+                var reason=cr?cr.reason:'未知原因';
+                addLog('采集','采集中断：'+reason+'（已采集 '+nos.length+' 题）','error');
+                render('采集中断：'+reason+'（已采集 '+nos.length+' 题）');
+            }
         }
-        catch(e){ render('出错：'+e.message); }
+        catch(e)
+        {
+            addLog('采集','出错了：'+e.message,'error');
+            render('出错：'+e.message);
+        }
         finally { if(mode==='collect') mode='idle'; }
     };
 
     $('fill').onclick=async function()
     {
-        if(mode!=='idle') return;
+        if(mode!=='idle')
+        {
+            addLog('操作','点击用答案串自动填涂被忽略：当前有任务正在运行','warn');
+            return;
+        }
         var r=parseAnswers($('ans').value);
-        if(!Object.keys(r.map).length){ render('无法识别：'+(r.bad.join(' ')||'答案串为空')); return; }
-        if(r.bad.length) notice='已忽略无法识别：'+r.bad.join(' ');
+        if(!Object.keys(r.map).length)
+        {
+            var badMsg='答案串无法识别：'+(r.bad.join(' ')||'内容为空');
+            addLog('填涂',badMsg,'warn');
+            render('无法识别：'+(r.bad.join(' ')||'答案串为空'));
+            return;
+        }
+        if(r.bad.length)
+        {
+            notice='已忽略无法识别：'+r.bad.join(' ');
+            addLog('填涂','已忽略无法识别的答案片段：'+r.bad.join(' '),'warn');
+        }
+        addLog('填涂','解析答案串成功，共 '+Object.keys(r.map).length+' 题：'+Object.keys(r.map).sort(function(a,b){ return a-b; }).map(function(n){ return n+r.map[n]; }).join(' '));
         answers=r.map;
         mode='answer';
         try { await runAnswer('answer',true); }
-        catch(e){ render('出错：'+e.message); }
+        catch(e){ addLog('填涂','出错：'+e.message,'error'); render('出错：'+e.message); }
         finally { if(mode==='answer') mode='idle'; }
     };
 
@@ -1031,27 +1340,8 @@
     {
         mode='idle';
         if(lastReq&&lastReq.abort) lastReq.abort();
+        addLog('操作','点击停止当前任务','warn');
         render('已请求停止');
-    };
-
-    $('copy').onclick=function()
-    {
-        var t=buildText();
-        if(!t){ render('还没有采集到题目'); return; }
-        if(navigator.clipboard&&navigator.clipboard.writeText)
-        {
-            navigator.clipboard.writeText(t).then(function(){ render('已复制，可粘贴发给助手'); }).catch(function(){ render('复制失败，请手动复制'); });
-        }
-        else
-        {
-            var ta=document.createElement('textarea');
-            ta.value=t;
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-            render('已复制，可粘贴发给助手');
-        }
     };
 
     $('clear').onclick=function()
@@ -1059,9 +1349,22 @@
         if(!W.confirm('清空已采集的题目？')) return;
         store={ts:Date.now(),items:{}};
         localStorage.removeItem(KEY);
+        addLog('操作','清空已采集的题目','warn');
         render('已清空');
     };
 
+    $('openLog').onclick=function()
+    {
+        try { openLogPage(); }
+        catch(e)
+        {
+            addLog('日志','打开日志页面失败：'+e.message,'error');
+            render('打开日志页面失败：'+e.message);
+        }
+    };
+
+    updateLogCount();
+    addLog('启动','答题助手 v3.6 已加载（试卷标识 '+String(examId).slice(-8)+'）');
     render();
     clampPos();
 })();
