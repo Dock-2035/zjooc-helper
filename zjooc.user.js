@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         在浙学·整卷采集与自动作答
 // @namespace    local.zjooc.helper
-// @version      3.1
-// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、可选自动交卷
+// @version      3.2
+// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、可选自动交卷、悬浮窗可拖动可折叠
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
@@ -566,7 +566,10 @@
         {
             var re=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
             var mm;
-            while((mm=re.exec(s))) map[+mm[1]]=normAns(mm[2]);
+            while((mm=re.exec(s)))
+            {
+                if(!map[+mm[1]]) map[+mm[1]]=normAns(mm[2]);
+            }
             if(Object.keys(map).length) bad=[];
         }
         else
@@ -592,8 +595,15 @@
     document.documentElement.appendChild(host);
     var root=host.attachShadow({mode:'open'});
     root.innerHTML='<style>'
-        +'.panel{width:260px;max-height:88vh;overflow:auto;padding:10px;border-radius:8px;background:#1f2430;color:#eee;font:13px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);}'
+        +'.panel{width:260px;max-height:88vh;overflow:hidden;display:flex;flex-direction:column;border-radius:8px;background:#1f2430;color:#eee;font:13px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);}'
+        +'.panel.collapsed{width:auto;}'
+        +'.head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;background:#2a3140;border-radius:8px 8px 0 0;cursor:move;user-select:none;touch-action:none;}'
+        +'.panel.collapsed .head{border-radius:8px;}'
+        +'.head b{font-size:13px;white-space:nowrap;}'
+        +'.body{padding:10px;overflow:auto;max-height:calc(88vh - 34px);}'
+        +'.panel.collapsed .body{display:none;}'
         +'button{width:100%;margin:4px 0;padding:5px 8px;border:0;border-radius:5px;background:#3b82f6;color:#fff;cursor:pointer;}'
+        +'.head button{width:auto;margin:0;padding:1px 7px;font-size:12px;line-height:1.5;background:#475569;}'
         +'button.gray{background:#475569;}'
         +'button.green{background:#16a34a;}'
         +'textarea{width:100%;height:48px;box-sizing:border-box;margin:4px 0;border-radius:5px;border:0;padding:5px;font:12px monospace;}'
@@ -606,7 +616,8 @@
         +'.row{display:flex;align-items:center;gap:6px;margin:2px 0 4px;}'
         +'.row span{font-size:12px;color:#9aa4b2;white-space:nowrap;}'
         +'</style>'
-        +'<div class="panel"><b>答题助手 3.1</b>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.2</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div class="body">'
         +'<div id="status">已采集 0 题</div>'
         +'<button id="ai" class="green">AI 一键作答</button>'
         +'<fieldset><legend>AI 出答案后</legend>'
@@ -629,9 +640,102 @@
         +'<label><input type="checkbox" id="autoSubmit"> 作答完成后自动交卷</label>'
         +'<button id="fill">按答案自动作答</button>'
         +'<button id="stop" class="gray">停止</button>'
-        +'<button id="clear" class="gray">清空采集</button></div>';
+        +'<button id="clear" class="gray">清空采集</button></div></div>';
 
     var $=function(id){ return root.getElementById(id); };
+
+    var UIKEY='zjooc_quiz_ui';
+    var ui={x:null,y:null,min:false};
+    try
+    {
+        var savedUi=JSON.parse(localStorage.getItem(UIKEY)||'null');
+        if(savedUi&&typeof savedUi==='object')
+        {
+            ui.x=typeof savedUi.x==='number'?savedUi.x:null;
+            ui.y=typeof savedUi.y==='number'?savedUi.y:null;
+            ui.min=!!savedUi.min;
+        }
+    }
+    catch(e){}
+
+    function saveUi()
+    {
+        try { localStorage.setItem(UIKEY,JSON.stringify(ui)); } catch(e){}
+    }
+
+    function clampPos()
+    {
+        if(typeof ui.x!=='number'||typeof ui.y!=='number') return;
+        var w=host.offsetWidth||260,h=host.offsetHeight||40;
+        ui.x=Math.max(0,Math.min(ui.x,Math.max(0,window.innerWidth-w)));
+        ui.y=Math.max(0,Math.min(ui.y,Math.max(0,window.innerHeight-h)));
+        host.style.left=ui.x+'px';
+        host.style.top=ui.y+'px';
+        host.style.right='auto';
+        saveUi();
+    }
+
+    if(ui.min) $('panel').classList.add('collapsed');
+    $('toggle').textContent=ui.min?'＋':'－';
+    $('toggle').title=ui.min?'展开':'折叠';
+    if(typeof ui.x==='number'&&typeof ui.y==='number')
+    {
+        host.style.left=ui.x+'px';
+        host.style.top=ui.y+'px';
+        host.style.right='auto';
+    }
+
+    $('toggle').onclick=function(e)
+    {
+        e.stopPropagation();
+        ui.min=$('panel').classList.toggle('collapsed');
+        this.textContent=ui.min?'＋':'－';
+        this.title=ui.min?'展开':'折叠';
+        saveUi();
+        clampPos();
+    };
+
+    var drag=null;
+    $('head').addEventListener('pointerdown',function(e)
+    {
+        if(e.button!==0||e.target.closest('button')) return;
+        var r=host.getBoundingClientRect();
+        drag={dx:e.clientX-r.left,dy:e.clientY-r.top};
+        host.style.left=r.left+'px';
+        host.style.top=r.top+'px';
+        host.style.right='auto';
+        this.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    $('head').addEventListener('pointermove',function(e)
+    {
+        if(!drag) return;
+        var w=host.offsetWidth,h=host.offsetHeight;
+        var x=Math.max(0,Math.min(e.clientX-drag.dx,Math.max(0,window.innerWidth-w)));
+        var y=Math.max(0,Math.min(e.clientY-drag.dy,Math.max(0,window.innerHeight-h)));
+        host.style.left=x+'px';
+        host.style.top=y+'px';
+        ui.x=Math.round(x);
+        ui.y=Math.round(y);
+    });
+    $('head').addEventListener('pointerup',function()
+    {
+        if(!drag) return;
+        drag=null;
+        var r=host.getBoundingClientRect();
+        ui.x=Math.round(r.left);
+        ui.y=Math.round(r.top);
+        saveUi();
+        clampPos();
+    });
+    $('head').addEventListener('pointercancel',function()
+    {
+        if(!drag) return;
+        drag=null;
+        saveUi();
+    });
+    window.addEventListener('resize',clampPos);
+
     var notice='';
 
     function render(msg)
@@ -762,4 +866,5 @@
     };
 
     render();
+    clampPos();
 })();
