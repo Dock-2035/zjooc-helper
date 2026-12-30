@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         在浙学答题助手
 // @namespace    local.zjooc.helper
-// @version      3.7.1
-// @description  在浙学章节测试：整卷采集与复制、AI 一键作答、自动填涂与校验；页内可折叠日志悬浮窗、考前准备一键检测；默认不自动交卷
-// @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
+// @version      3.7.2
+// @description  在浙学全站可用：章节测试整卷采集与复制、AI 一键作答、自动填涂与校验；页内可折叠日志悬浮窗、考前准备一键检测；默认不自动交卷
+// @match        https://*.zjooc.cn/*
+// @noframes
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        unsafeWindow
@@ -21,12 +22,21 @@
     'use strict';
 
     var W=(typeof unsafeWindow!=='undefined'&&unsafeWindow)?unsafeWindow:window;
-    var examId=location.pathname.replace(/\/+$/,'').split('/').pop()||'default';
-    var KEY='zjooc_quiz_'+examId;
+    function examIdFromPath(path)
+    {
+        var m=String(path||location.pathname).match(/\/singleQuestion\/do\/([^\/?#]+)/);
+        return m?m[1]:'';
+    }
+    function isQuizPath(path)
+    {
+        return !!examIdFromPath(path||location.pathname);
+    }
+    var examId=examIdFromPath()||'default';
+    var KEY=isQuizPath()?'zjooc_quiz_'+examId:'zjooc_quiz_page';
     var CFGKEY='zjooc_quiz_cfg';
     var LOGKEY='zjooc_helper_log';
     var LOGMAX=300;
-    var VER='3.7.1';
+    var VER='3.7.2';
     var UPDATE_URL='https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js';
     var LOCAL_GRANTS=['GM_xmlhttpRequest','GM_setClipboard','unsafeWindow'];
     var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','fastly.jsdelivr.net','*'];
@@ -63,6 +73,22 @@
     function save()
     {
         try { localStorage.setItem(KEY,JSON.stringify(store)); } catch(e){}
+    }
+
+    function syncExamRoute()
+    {
+        var id=examIdFromPath();
+        if(!id||(id===examId&&KEY==='zjooc_quiz_'+id)) return false;
+        examId=id;
+        KEY='zjooc_quiz_'+examId;
+        store={ts:Date.now(),items:{}};
+        try
+        {
+            var saved=JSON.parse(localStorage.getItem(KEY)||'null');
+            if(saved&&saved.ts&&Date.now()-saved.ts<4*3600*1000&&saved.items) store=saved;
+        }
+        catch(e){}
+        return true;
     }
 
     function saveCfg()
@@ -581,6 +607,11 @@
 
     async function collectAll(activeMode)
     {
+        if(!isQuizPath())
+        {
+            addLog('采集','当前不是答题页，已停止','warn');
+            return {ok:false,reason:'当前不是答题页',progress:readProgress()};
+        }
         addLog('采集','开始采集整卷'+(activeMode==='ai'?'（AI 一键作答）':'（手动采集并复制）'));
         var page=await gotoFirstQuestion();
         if(!page)
@@ -617,6 +648,12 @@
 
     async function runAnswer(activeMode,allowSubmit)
     {
+        if(!isQuizPath())
+        {
+            addLog('填涂','当前不是答题页，已停止','warn');
+            render('当前不是答题页，请先进入章节测试答题页');
+            return;
+        }
         addLog('填涂','开始自动填涂（'+(activeMode==='ai'?'AI 一键作答':'答案串手动填涂')+'）');
         render('准备自动作答…');
         var page=await gotoFirstQuestion();
@@ -779,6 +816,12 @@
     async function runAI()
     {
         if(mode!=='idle') return;
+        if(!isQuizPath())
+        {
+            addLog('AI','当前不是答题页，未开始','warn');
+            render('当前不是答题页，请先进入章节测试答题页');
+            return;
+        }
         var c=readCfgFromUI();
         if(!c.base||!c.model||!c.key)
         {
@@ -1096,7 +1139,8 @@
                 var pg=readProgress();
                 push('ok','答题页已识别：第 '+p.no+' 题'+(pg?'（进度 '+pg.done+'/'+pg.total+'）':''));
             }
-            else push('warn','当前页未识别到完整题目，请确认已打开在浙学章节测试答题页');
+            else if(isQuizPath()) push('warn','当前是答题页路径，但未识别到完整题目，请确认试卷已加载完成');
+            else push('info','当前不是答题页；首页/课程详情/考试列表也可做考前检测，进入答题页后会再校验题目识别');
             var gi=(typeof GM_info!=='undefined'&&GM_info&&GM_info.script)?GM_info.script:null;
             var curVer=gi&&gi.version?gi.version:VER;
             push('ok','当前脚本：'+((gi&&gi.name)||'在浙学答题助手')+' v'+curVer);
@@ -1422,6 +1466,7 @@
     $('lwHead').addEventListener('pointercancel',function(){ lwDrag=null; });
 
     var notice='';
+    var lastQuizState=null;
 
     function render(msg)
     {
@@ -1429,12 +1474,39 @@
         var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
         var lines=[];
         if(notice) lines.push(notice);
+        else if(!isQuizPath()) lines.push('当前不是答题页；可先点「考前准备 → 一键检测」');
         else if(!nos.length) lines.push('就绪，直接点上面的「AI 一键作答」');
         if(nos.length) lines.push('已采集 '+nos.length+' 题：'+nos.join(','));
         $('status').textContent=lines.join('\n');
     }
 
-    W.alert=function(msg){ addLog('提示','页面弹窗：'+msg,'warn'); render('页面提示：'+msg); };
+    var rawAlert=W.alert;
+    W.alert=function(msg)
+    {
+        if(isQuizPath())
+        {
+            addLog('提示','页面弹窗：'+msg,'warn');
+            render('页面提示：'+msg);
+            return;
+        }
+        if(typeof rawAlert==='function') return rawAlert.call(W,msg);
+    };
+
+    function refreshPageMode()
+    {
+        var quiz=isQuizPath();
+        if(quiz) syncExamRoute();
+        $('ai').disabled=!quiz;
+        $('ai').textContent=quiz?'AI 一键作答（自动填完·默认不交卷）':'AI 一键作答（仅答题页可用）';
+        $('collect').disabled=!quiz;
+        $('fill').disabled=!quiz;
+        if(lastQuizState!==quiz)
+        {
+            lastQuizState=quiz;
+            notice='';
+            render();
+        }
+    }
 
     var provLabels={ark:'火山方舟（豆包）',qwen:'通义千问（百炼）',deepseek:'DeepSeek',custom:'OpenAI 兼容（自定义）'};
     function updateCfgSummary()
@@ -1503,6 +1575,12 @@
 
     $('ai').onclick=function()
     {
+        if(!isQuizPath())
+        {
+            addLog('操作','当前不是答题页，已忽略 AI 一键作答','warn');
+            render('当前不是答题页，请先进入章节测试答题页');
+            return;
+        }
         if(mode!=='idle')
         {
             addLog('操作','点击 AI 一键作答被忽略：当前有任务正在运行','warn');
@@ -1513,6 +1591,12 @@
 
     $('collect').onclick=async function()
     {
+        if(!isQuizPath())
+        {
+            addLog('操作','当前不是答题页，已忽略采集','warn');
+            render('当前不是答题页，请先进入章节测试答题页');
+            return;
+        }
         if(mode!=='idle')
         {
             addLog('操作','点击采集整卷并复制被忽略：当前有任务正在运行','warn');
@@ -1560,6 +1644,12 @@
 
     $('fill').onclick=async function()
     {
+        if(!isQuizPath())
+        {
+            addLog('操作','当前不是答题页，已忽略自动填涂','warn');
+            render('当前不是答题页，请先进入章节测试答题页');
+            return;
+        }
         if(mode!=='idle')
         {
             addLog('操作','点击用答案串自动填涂被忽略：当前有任务正在运行','warn');
@@ -1613,8 +1703,16 @@
         openLogWindow();
     };
 
+    window.addEventListener('popstate',refreshPageMode);
+    window.addEventListener('hashchange',refreshPageMode);
+    setInterval(function()
+    {
+        var q=isQuizPath();
+        if(q!==lastQuizState||(q&&examIdFromPath()!==examId)) refreshPageMode();
+    },800);
+    refreshPageMode();
     updateLogCount();
-    addLog('启动','在浙学答题助手 v'+VER+' 已加载（试卷标识 '+String(examId).slice(-8)+'）');
+    addLog('启动','在浙学答题助手 v'+VER+' 已加载（'+(isQuizPath()?'试卷标识 '+String(examId).slice(-8):'当前非答题页，仅考前检测/日志可用')+'）');
     render();
     clampPos();
 })();
