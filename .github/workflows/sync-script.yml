@@ -1,0 +1,22 @@
+name: sync-script
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-script.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download script
+        run: curl -fsSL "https://aka.doubaocdn.com/s/UsL9ydW8BJ" -o zjooc.user.js
+      - name: Commit script
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add zjooc.user.js
+          git diff --cached --quiet && exit 0
+          git commit -m "feat: 发布在浙学答题助手 v3.7"
+          git push
