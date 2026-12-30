@@ -1,6 +1,6 @@
 # 在浙学答题助手（zjooc-helper）
 
-在浙学（zjooc.cn）全站可用的 Tampermonkey / 篡改猴用户脚本，当前版本 **v3.7.2**。
+在浙学（zjooc.cn）全站可用的 Tampermonkey / 篡改猴用户脚本，当前版本 **v3.7.3**。
 
 主要功能：
 
@@ -17,23 +17,25 @@
 > **v3.7.1 修复**：v3.7 的考前检测通过 `GM_xmlhttpRequest` 拉取更新源时，因未显式声明 `@connect fastly.jsdelivr.net`，会触发篡改猴「跨源资源」确认页。v3.7.1 已补上显式 `@connect`，并把更新源比对改为页面内普通 `fetch`，正常情况下不会再弹确认；同时会提示自定义接口域名是否在白名单内。
 >
 > **v3.7.2 更新**：`@match` 放宽为 `https://*.zjooc.cn/*` 并加入 `@noframes`，悬浮窗、日志和考前检测在首页/课程详情/考试列表等页面也能显示；非答题页会禁用「AI 一键作答」/采集/填涂并提示原因，进入章节测试页后自动启用；兼容站内路由切换时更新试卷标识。
+>
+> **v3.7.3 更新**：新增 `@connect aliyuncs.com`，覆盖阿里云百炼各工作空间的自定义接口域名（如当前使用的 `ws-…maas.aliyuncs.com`），首次 AI 请求不再弹篡改猴跨域确认；「考前准备」更新检查改为优先读取 GitHub Contents API，失败时并发回退 `fastly.jsdelivr.net`、`testingcf.jsdelivr.net`、`gcore.jsdelivr.net` 三个镜像并取最高版本，绕开 jsDelivr 分支缓存滞后，并在检测结果中标注版本来源。
 
 ## 室友怎么安装
 
 仓库是公开的，室友不需要 GitHub 账号，也不需要登录你的账号。
 
 1. 用 **Edge** 打开扩展商店，安装 **Tampermonkey（篡改猴）** 扩展。
-2. 在 Edge 地址栏打开 v3.7.2 固定提交安装地址：
+2. 在 Edge 地址栏打开 v3.7.3 固定提交安装地址：
 
-   https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@464676d4bfe80c12b31eaaacdbed4d6a05727c8b/zjooc.user.js
+   https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@e6c191aa217a6d55dba2e47078e0051d13c955fe/zjooc.user.js
 
-   篡改猴会弹出安装页面，点确认安装即可。装好后脚本头部的 `@updateURL` 仍指向 `@main`，以后会按篡改猴周期自动检查更新；当前若 `@main` 仍显示旧版本，是 jsDelivr 分支缓存未刷新，用上面的固定提交地址安装即可。
-3. 第一次安装时篡改猴会一次性确认脚本权限（`GM_xmlhttpRequest`、`GM_setClipboard`、`unsafeWindow` 以及 `*.zjooc.cn` 站点访问），确认后正常使用不会再反复弹权限确认。脚本已经显式列入方舟、通义、DeepSeek 和更新源的 `@connect` 域名；如果你用「OpenAI 兼容（自定义）」填了别的接口域名，安装后请在篡改猴本脚本设置里点一次「总是允许全部域名」，避免首次模型请求时弹确认。
-4. 打开在浙学任意页面，右上角出现「在浙学答题助手 3.7.2」面板；首页/课程详情/考试列表可先做考前检测，进入章节测试答题页后 AI 按钮才会启用。
+   篡改猴会弹出安装页面，点确认安装即可。装好后脚本头部的 `@updateURL` 仍指向 `@main`，以后会按篡改猴周期自动检查更新；当前若 `@main` 仍显示旧版本，是 jsDelivr 分支缓存未刷新，用上面的固定提交地址安装即可。脚本内的「考前准备」检查版本时优先走 GitHub API，不受该缓存影响。
+3. 第一次安装时篡改猴会一次性确认脚本权限（`GM_xmlhttpRequest`、`GM_setClipboard`、`unsafeWindow` 以及 `*.zjooc.cn` 站点访问），确认后正常使用不会再反复弹权限确认。脚本已经显式列入方舟、通义/阿里云百炼（`dashscope.aliyuncs.com`、`aliyuncs.com`）、DeepSeek 和更新源的 `@connect` 域名；如果你用「OpenAI 兼容（自定义）」填了其他厂商的接口域名，安装后请在篡改猴本脚本设置里点一次「总是允许全部域名」，避免首次模型请求时弹确认。
+4. 打开在浙学任意页面，右上角出现「在浙学答题助手 3.7.3」面板；首页/课程详情/考试列表可先做考前检测，进入章节测试答题页后 AI 按钮才会启用。
 5. 展开「接口设置」，填自己的 API 地址、模型和 Key（只保存到本机浏览器，不写入脚本或日志），点「保存接口设置」。
 6. 展开「考前准备（一键检测）」，点「一键检测考前状态」，按结果确认权限和配置；考试过程中不要更新脚本。
 
-如果之前装过旧版本，进入篡改猴管理面板检查更新即可；更新到 v3.7.2 时因为匹配范围扩大到整个 `zjooc.cn`，可能弹一次新增站点权限确认，点允许即可。**考试中途不要更新脚本**，避免突然弹出篡改猴确认页。
+如果之前装过旧版本，进入篡改猴管理面板检查更新即可；更新到 v3.7.2 时因为匹配范围扩大到整个 `zjooc.cn`，可能弹一次新增站点权限确认，点允许即可；从 v3.7.2 更新到 v3.7.3 若出现 `@connect` 权限变更提示，确认即可。**考试中途不要更新脚本**，避免突然弹出篡改猴确认页。
 
 ## 面板说明
 
@@ -47,7 +49,7 @@
 
 - 脚本在 `*.zjooc.cn` 页面注入悬浮窗与考前检测；只有章节测试答题页会读取题目并进行采集/填涂，非答题页相关按钮禁用。配置、采集结果和日志保存在本机浏览器 `localStorage`。
 - API Key 只保存到本机 `localStorage`，请求直接发往你填写的 API 地址；日志与「考前准备」不会显示 Key。
-- `@connect` 显式列入 `ark.cn-beijing.volces.com`、`api.deepseek.com`、`dashscope.aliyuncs.com`、`fastly.jsdelivr.net` 和 `*`，覆盖内置服务商与更新源，并兼容自定义 OpenAI 兼容接口；自定义域名如果不在清单里，请按上面“室友怎么安装”第 3 步给本脚本点一次「总是允许全部域名」。
+- `@connect` 显式列入 `ark.cn-beijing.volces.com`、`api.deepseek.com`、`dashscope.aliyuncs.com`、`aliyuncs.com`（覆盖阿里云百炼工作空间自定义域名）、`fastly.jsdelivr.net` 和 `*`，覆盖内置服务商与更新源，并兼容其他自定义 OpenAI 兼容接口；其他厂商域名如果不在清单里，请按上面“室友怎么安装”第 3 步给本脚本点一次「总是允许全部域名」。
 - 脚本不会调用 `window.open`，日志和考前检测都在当前页内；翻页按钮也会跳过外链/新标签按钮。
 
 ## 使用限制
@@ -60,7 +62,8 @@
 ## 更新与开发
 
 - 仓库：https://github.com/Dock-2035/zjooc-helper
-- 安装/更新地址：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
-- 当前 v3.7.2 固定提交地址：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@464676d4bfe80c12b31eaaacdbed4d6a05727c8b/zjooc.user.js
-- 本机网络下 `raw.githubusercontent.com` 访问不稳定，脚本使用 `fastly.jsdelivr.net` 作为更新源。jsDelivr 对分支文件有缓存（最长约 12 小时）；发布新版本后若暂时没检测到，可等待缓存过期或对 jsDelivr 执行 purge，急用时先按最新提交的固定地址安装。
-- 改版流程：修改脚本 → 抬高头部 `@version` → 推送 `main` → 如需强制刷新 jsDelivr 缓存再 purge。
+- 安装/更新地址（`@main`，可能受 jsDelivr 分支缓存影响）：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
+- 当前 v3.7.3 固定提交地址：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@e6c191aa217a6d55dba2e47078e0051d13c955fe/zjooc.user.js
+- 「考前准备」版本检查优先读取 GitHub Contents API（`https://api.github.com/repos/Dock-2035/zjooc-helper/contents/zjooc.user.js?ref=main`，仓库公开，普通 `fetch` 即可），不受 jsDelivr 缓存影响；失败时并发回退 `fastly.jsdelivr.net`、`testingcf.jsdelivr.net`、`gcore.jsdelivr.net` 三个镜像并取最高版本。
+- 本机网络下 `raw.githubusercontent.com` 访问不稳定，脚本使用 `fastly.jsdelivr.net` 作为安装/更新源。jsDelivr 对分支文件有缓存（最长约 12 小时）；发布新版本后若暂时没检测到，可等待缓存过期或对 jsDelivr 执行 purge，急用时先按最新提交的固定地址安装。
+- 改版流程：修改脚本 → 抬高头部 `@version` → 推送 `main` → 更新 README 固定提交地址 → 如需强制刷新 jsDelivr 缓存再 purge。
