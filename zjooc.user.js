@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         在浙学答题助手
 // @namespace    local.zjooc.helper
-// @version      3.7.2
+// @version      3.7.3
 // @description  在浙学全站可用：章节测试整卷采集与复制、AI 一键作答、自动填涂与校验；页内可折叠日志悬浮窗、考前准备一键检测；默认不自动交卷
 // @match        https://*.zjooc.cn/*
 // @noframes
@@ -11,6 +11,7 @@
 // @connect      ark.cn-beijing.volces.com
 // @connect      api.deepseek.com
 // @connect      dashscope.aliyuncs.com
+// @connect      aliyuncs.com
 // @connect      fastly.jsdelivr.net
 // @connect      *
 // @updateURL    https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
@@ -36,10 +37,12 @@
     var CFGKEY='zjooc_quiz_cfg';
     var LOGKEY='zjooc_helper_log';
     var LOGMAX=300;
-    var VER='3.7.2';
+    var VER='3.7.3';
     var UPDATE_URL='https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js';
+    var UPDATE_API='https://api.github.com/repos/Dock-2035/zjooc-helper/contents/zjooc.user.js?ref=main';
+    var UPDATE_MIRRORS=['https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js','https://testingcf.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js','https://gcore.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js'];
     var LOCAL_GRANTS=['GM_xmlhttpRequest','GM_setClipboard','unsafeWindow'];
-    var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','fastly.jsdelivr.net','*'];
+    var LOCAL_CONNECTS=['ark.cn-beijing.volces.com','api.deepseek.com','dashscope.aliyuncs.com','aliyuncs.com','fastly.jsdelivr.net','*'];
     var store={ts:Date.now(),items:{}};
     var cfg={provider:'ark',base:'https://ark.cn-beijing.volces.com/api/v3',model:'',key:'',effort:'mid',aimode:'direct'};
     var mode='idle';
@@ -1076,6 +1079,49 @@
         return String(v||'0').split('.').map(function(n){ return parseInt(n,10)||0; });
     }
 
+    function decodeBase64Utf8(b64)
+    {
+        var bin=atob(String(b64||'').replace(/\s+/g,''));
+        var enc='';
+        for(var i=0;i<bin.length;i++) enc+='%'+('00'+bin.charCodeAt(i).toString(16)).slice(-2);
+        try{ return decodeURIComponent(enc); }catch(e){ return bin; }
+    }
+
+    async function fetchLatestMetaFromGitHub()
+    {
+        var txt=await fetchText(UPDATE_API+'&t='+Date.now(),12000);
+        var j=JSON.parse(txt);
+        if(!j||j.type!=='file'||j.encoding!=='base64'||!j.content) throw new Error('GitHub API 返回格式异常');
+        var meta=parseVersionMeta(decodeBase64Utf8(j.content));
+        if(!meta.version) throw new Error('GitHub 最新脚本未读到版本号');
+        meta.source='GitHub API（已绕开 jsDelivr 缓存）';
+        return meta;
+    }
+
+    async function fetchLatestMetaFromMirrors()
+    {
+        var tasks=UPDATE_MIRRORS.map(async function(url)
+        {
+            try
+            {
+                var text=await fetchText(url+'?t='+Date.now(),12000);
+                var meta=parseVersionMeta(text);
+                if(!meta.version) throw new Error('未读到版本号');
+                meta.source='jsDelivr 镜像 '+url.split('/')[2];
+                return meta;
+            }
+            catch(e){ return null; }
+        });
+        var metas=await Promise.all(tasks);
+        var best=null;
+        metas.forEach(function(meta)
+        {
+            if(meta&&(!best||isNewerVersion(meta.version,best.version))) best=meta;
+        });
+        if(!best) throw new Error('所有 jsDelivr 镜像均不可用');
+        return best;
+    }
+
     function isNewerVersion(a,b)
     {
         var x=verParts(a),y=verParts(b);
@@ -1150,7 +1196,7 @@
             if(typeof GM_xmlhttpRequest!=='function') push('error','GM_xmlhttpRequest 不可用（接口请求会失败）');
             if(typeof GM_setClipboard!=='function') push('warn','GM_setClipboard 不可用（复制将尝试页面内备用方式）');
             if(typeof GM_xmlhttpRequest==='function'&&typeof GM_setClipboard==='function') push('ok','当前权限可用：GM_xmlhttpRequest + GM_setClipboard');
-            push('ok','日志悬浮窗与考前检测均在当前页内；更新源检查走普通 fetch，不触发篡改猴跨域确认');
+            push('ok','日志悬浮窗与考前检测均在当前页内；更新源检查走普通 fetch（GitHub API + 镜像兜底），不触发篡改猴跨域确认');
             var base=root.getElementById('base').value.trim();
             var model=root.getElementById('model').value.trim();
             var key=root.getElementById('key').value.trim();
@@ -1171,11 +1217,17 @@
             push('info','脚本无法读取篡改猴管理面板里的待确认提示；考前请自己到篡改猴确认一次（本检测不会跳转）');
             try
             {
-                var remoteText=await fetchText(UPDATE_URL+'?t='+Date.now(),12000);
-                var meta=parseVersionMeta(remoteText);
-                if(meta.version&&isNewerVersion(meta.version,curVer)) push('warn','GitHub 最新版为 v'+meta.version+'，当前为 v'+curVer+'；更新前先确认权限，考试中不要更新');
-                else if(meta.version&&meta.version===curVer) push('ok','GitHub 最新版与当前一致（v'+meta.version+'）');
-                else if(meta.version) push('info','更新源缓存显示 v'+meta.version+'，当前为 v'+curVer+'；已按当前版本检查权限');
+                var meta=null;
+                try{ meta=await fetchLatestMetaFromGitHub(); }
+                catch(ghErr)
+                {
+                    try{ meta=await fetchLatestMetaFromMirrors(); }
+                    catch(mirErr){ throw new Error('GitHub API 与 jsDelivr 镜像均失败：'+ghErr.message+'；'+mirErr.message); }
+                }
+                var metaSource=meta.source?'（'+meta.source+'）':'';
+                if(meta.version&&isNewerVersion(meta.version,curVer)) push('warn','GitHub 最新版为 v'+meta.version+metaSource+'，当前为 v'+curVer+'；更新前先确认权限，考试中不要更新');
+                else if(meta.version&&meta.version===curVer) push('ok','GitHub 最新版与当前一致（v'+meta.version+'，'+meta.source+'）');
+                else if(meta.version) push('info','更新源显示 v'+meta.version+metaSource+'，当前为 v'+curVer+'；已按当前版本检查权限');
                 var newGrants=meta.grants.filter(function(g){ return actualGrants.indexOf(g)<0; });
                 var localConnects=gi&&Array.isArray(gi.connect)?gi.connect:LOCAL_CONNECTS;
                 var newConnects=meta.connects.filter(function(c){ return localConnects.indexOf(c)<0; });
