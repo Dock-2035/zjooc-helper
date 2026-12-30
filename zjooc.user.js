@@ -255,5 +255,623 @@
             await sleep(isMulti?260:180);
         }
         var rest=getInputs().filter(function(inp){ return wantsInput(inp,page,want)!==inp.checked; }).length;
-        return rest?{ok:false,msg:'有 '+rest+' 个选项没点中'}:(rest?{ok:false,msg:'有 '+rest+' 个选项没点中'}:{ok:true});
+        return rest?{ok:false,msg:'有 '+rest+' 个选项没点中'}:{ok:true};
     }
+
+    async function bounceAndVerify()
+    {
+        for(var i=0;i<3;i++)
+        {
+            var pg=readProgress();
+            if(pg&&pg.done>=pg.total) return true;
+            var cur=readPage();
+            if(!cur) return false;
+            var prev=findBtn('上一题');
+            if(!prev) return false;
+            prev.click();
+            var p2=await waitQuestionChange(cur.no,4000);
+            await sleep(300);
+            var nx=findBtn('下一题');
+            if(!nx) return false;
+            nx.click();
+            await waitQuestionChange(p2?p2.no:cur.no-1,4000);
+            await sleep(400);
+        }
+        var pg2=readProgress();
+        return !!pg2&&pg2.done>=pg2.total;
+    }
+
+    async function submitExam()
+    {
+        var pg=readProgress();
+        if(!pg||pg.done<pg.total)
+        {
+            render('尚有未完成题目，取消自动交卷');
+            return;
+        }
+        var btn=findBtn('交卷');
+        if(!btn)
+        {
+            render('未找到交卷按钮');
+            return;
+        }
+        render('正在自动交卷…');
+        var rawConfirm=W.confirm;
+        W.confirm=function(){ return true; };
+        btn.click();
+        await sleep(700);
+        var ok=findBtn('确定')||findBtn('确认')||findBtn('确认交卷')||findBtn('提交');
+        if(ok)
+        {
+            ok.click();
+            await sleep(800);
+        }
+        W.confirm=rawConfirm;
+        render('已自动交卷，请查看页面结果');
+    }
+
+    function savePage(p)
+    {
+        if(store.items[p.no]&&store.items[p.no].text===p.text) return;
+        store.items[p.no]={no:p.no,type:p.type,text:p.text};
+        store.ts=Date.now();
+        save();
+    }
+
+    async function collectAll(activeMode)
+    {
+        var page=await gotoFirstQuestion();
+        if(!page) return null;
+        while(mode===activeMode&&page)
+        {
+            savePage(page);
+            render('采集中：第'+page.no+'题');
+            var r=await goNext(page,true);
+            if(r.status==='last') return readProgress();
+            if(r.status==='blocked') return null;
+            page=r.page;
+        }
+        return null;
+    }
+
+    async function runAnswer(activeMode,allowSubmit)
+    {
+        render('准备自动作答…');
+        var page=await gotoFirstQuestion();
+        if(!page)
+        {
+            render('未识别到题目');
+            return;
+        }
+        while(mode===activeMode&&page)
+        {
+            if(!answers[page.no])
+            {
+                render('缺少第'+page.no+'题答案，已停止');
+                break;
+            }
+            var res=await applyAnswer(page);
+            if(!res.ok)
+            {
+                render('第'+page.no+'题：'+res.msg);
+                break;
+            }
+            render('第'+page.no+'题已填');
+            var r=await goNext(page,false);
+            if(r.status==='last')
+            {
+                render('最后一题已填，正在校验保存…');
+                var ok=await bounceAndVerify();
+                if(ok)
+                {
+                    if(allowSubmit&&$('autoSubmit').checked) await submitExam();
+                    else render('全部作答完成，已保存。请核对后手动点“交卷”');
+                }
+                else render('作答完成，但保存校验没通过，请手动翻看确认');
+                break;
+            }
+            if(r.status==='blocked')
+            {
+                render('第'+page.no+'题后翻页失败');
+                break;
+            }
+            page=r.page;
+        }
+    }
+
+    function applyThinking(body,provider,level)
+    {
+        if(provider==='ark')
+        {
+            body.thinking={type:level==='off'?'disabled':'enabled'};
+        }
+        else if(provider==='qwen')
+        {
+            body.enable_thinking=level!=='off';
+            if(level!=='off') body.thinking_budget=level==='low'?1024:(level==='mid'?4096:8192);
+        }
+        else if(provider==='custom')
+        {
+            if(level!=='off') body.reasoning_effort=level==='mid'?'medium':level;
+        }
+    }
+
+    function buildPrompt()
+    {
+        var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
+        var lines=nos.map(function(n){ return store.items[n].text; }).join('\n\n');
+        return '下面是同一份试卷的全部题目。请仔细作答，只输出答案串，不要任何解释。格式示例：1A 2B 3错 6ABCD（判断题用 对/错，多选题按字母顺序连写）。\n\n'+lines;
+    }
+
+    function postChat(url,key,body)
+    {
+        return new Promise(function(resolve,reject)
+        {
+            lastReq=GM_xmlhttpRequest({
+                method:'POST',
+                url:url,
+                headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+                data:JSON.stringify(body),
+                timeout:180000,
+                onload:function(res)
+                {
+                    lastReq=null;
+                    if(res.status<200||res.status>=300)
+                    {
+                        var err=new Error('HTTP '+res.status+' '+String(res.responseText||'').slice(0,160));
+                        err.status=res.status;
+                        reject(err);
+                        return;
+                    }
+                    try
+                    {
+                        var j=JSON.parse(res.responseText);
+                        var msg=j.choices&&j.choices[0]&&j.choices[0].message;
+                        var content=msg&&(msg.content||msg.reasoning_content);
+                        if(!content)
+                        {
+                            reject(new Error('返回中没有答案内容'));
+                            return;
+                        }
+                        resolve(String(content).replace(/```[a-zA-Z]*/g,'').replace(/[`*#]/g,'').trim());
+                    }
+                    catch(e)
+                    {
+                        reject(new Error('返回不是 JSON'));
+                    }
+                },
+                onerror:function(){ lastReq=null; reject(new Error('网络请求失败')); },
+                ontimeout:function(){ lastReq=null; reject(new Error('请求超时')); },
+                onabort:function(){ lastReq=null; reject(new Error('已停止')); }
+            });
+        });
+    }
+
+    async function askAI(c)
+    {
+        var base={
+            model:c.model,
+            stream:false,
+            messages:[
+                {role:'system',content:'你是严谨的答题助手，只输出答案串。'},
+                {role:'user',content:buildPrompt()}
+            ]
+        };
+        var body=JSON.parse(JSON.stringify(base));
+        applyThinking(body,c.provider,c.effort);
+        var url=c.base.replace(/\/+$/,'')+'/chat/completions';
+        try
+        {
+            return await postChat(url,c.key,body);
+        }
+        catch(e)
+        {
+            var thinkUsed=body.thinking!==undefined||body.enable_thinking!==undefined||body.reasoning_effort!==undefined;
+            if((e.status===400||e.status===422)&&thinkUsed)
+            {
+                return await postChat(url,c.key,base);
+            }
+            throw e;
+        }
+    }
+
+    async function runAI()
+    {
+        if(mode!=='idle') return;
+        var c=readCfgFromUI();
+        if(!c.base||!c.model||!c.key)
+        {
+            render('请先在“AI 接口”里填好 API 地址、模型和 Key');
+            return;
+        }
+        mode='ai';
+        try
+        {
+            render('AI 作答：正在采集题目…');
+            var pr=await collectAll('ai');
+            if(mode!=='ai') return;
+            var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
+            var total=pr?pr.total:nos.length;
+            if(!nos.length||nos.length<total)
+            {
+                render('题目没采全（'+nos.length+'/'+total+'），请手动翻看后重试');
+                return;
+            }
+            render('AI 思考中（'+(c.effort==='off'?'不思考':c.effort)+'），请稍候…');
+            var raw=await askAI(c);
+            if(mode!=='ai') return;
+            var r=parseAnswers(raw);
+            if(!Object.keys(r.map).length)
+            {
+                render('AI 返回无法识别：'+raw.slice(0,120));
+                return;
+            }
+            var miss=nos.filter(function(n){ return !r.map[n]; });
+            $('ans').value=nos.map(function(n){ return n+(r.map[n]||'?'); }).join(' ');
+            if(miss.length)
+            {
+                render('AI 少给了第 '+miss.join(',')+' 题的答案，请检查');
+                return;
+            }
+            if(c.aimode==='confirm')
+            {
+                render('AI 已把答案填入答案框，请核对后点“按答案自动作答”');
+                return;
+            }
+            answers=r.map;
+            await runAnswer('ai',c.aimode==='auto');
+        }
+        catch(e)
+        {
+            if(e.message!=='已停止') render('AI 出错：'+e.message);
+        }
+        finally
+        {
+            if(mode==='ai') mode='idle';
+        }
+    }
+
+    function toHalf(s)
+    {
+        return s.replace(/[Ａ-Ｚａ-ｚ０-９]/g,function(ch){ return String.fromCharCode(ch.charCodeAt(0)-65248); });
+    }
+
+    function normAns(v)
+    {
+        v=v.toUpperCase();
+        if(/^(T|对|正确|√)$/.test(v)) return '对';
+        if(/^(F|错|错误|×)$/.test(v)) return '错';
+        return v;
+    }
+
+    function parseAnswers(s)
+    {
+        s=toHalf(s||'').toUpperCase().replace(/[`*#]/g,'').replace(/(\d+)\s*[.．:：、\-]\s*(?=[A-D对错正确误√×TF])/g,'$1');
+        var map={},bad=[];
+        var tokens=s.split(/[\s,;，；、|]+/);
+        for(var i=0;i<tokens.length;i++)
+        {
+            var item=tokens[i];
+            if(!item) continue;
+            item=item.replace(/^(答案|答)[:：]?/,'');
+            var rg=item.match(/^(\d+)[-~—](\d+)$/);
+            if(rg)
+            {
+                var next=tokens[i+1]&&tokens[i+1].match(/^([A-D]+|对|错|正确|错误|√|×|T|F)$/);
+                if(next)
+                {
+                    for(var n=+rg[1];n<=+rg[2];n++) map[n]=normAns(next[1]);
+                    i++;
+                    continue;
+                }
+            }
+            var m=item.match(/^(\d+)[:：.．\-]?([A-D]+|对|错|正确|错误|√|×|T|F)$/);
+            if(m) map[+m[1]]=normAns(m[2]);
+            else bad.push(item);
+        }
+        if(!Object.keys(map).length)
+        {
+            var re=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
+            var mm;
+            while((mm=re.exec(s)))
+            {
+                if(!map[+mm[1]]) map[+mm[1]]=normAns(mm[2]);
+            }
+            if(Object.keys(map).length) bad=[];
+        }
+        else
+        {
+            var re2=/(\d+)\s*[:：.．\-、]?\s*([A-D]{1,6}|对|错|正确|错误|√|×|T|F)(?![\w\u4e00-\u9fa5])/g;
+            var mm2;
+            while((mm2=re2.exec(s)))
+            {
+                if(!map[+mm2[1]]) map[+mm2[1]]=normAns(mm2[2]);
+            }
+        }
+        return {map:map,bad:bad};
+    }
+
+    function buildText()
+    {
+        var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
+        return nos.map(function(n){ return '【第'+n+'题】\n'+store.items[n].text; }).join('\n\n');
+    }
+
+    var host=document.createElement('div');
+    host.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;';
+    document.documentElement.appendChild(host);
+    var root=host.attachShadow({mode:'open'});
+    root.innerHTML='<style>'
+        +'.panel{width:260px;max-height:88vh;overflow:hidden;display:flex;flex-direction:column;border-radius:8px;background:#1f2430;color:#eee;font:13px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);}'
+        +'.panel.collapsed{width:auto;}'
+        +'.head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;background:#2a3140;border-radius:8px 8px 0 0;cursor:move;user-select:none;touch-action:none;}'
+        +'.panel.collapsed .head{border-radius:8px;}'
+        +'.head b{font-size:13px;white-space:nowrap;}'
+        +'.body{padding:10px;overflow:auto;max-height:calc(88vh - 34px);}'
+        +'.panel.collapsed .body{display:none;}'
+        +'button{width:100%;margin:4px 0;padding:5px 8px;border:0;border-radius:5px;background:#3b82f6;color:#fff;cursor:pointer;}'
+        +'.head button{width:auto;margin:0;padding:1px 7px;font-size:12px;line-height:1.5;background:#475569;}'
+        +'button.gray{background:#475569;}'
+        +'button.green{background:#16a34a;}'
+        +'textarea{width:100%;height:48px;box-sizing:border-box;margin:4px 0;border-radius:5px;border:0;padding:5px;font:12px monospace;}'
+        +'input[type=text],input[type=password],select{width:100%;box-sizing:border-box;margin:2px 0 4px;border:0;border-radius:4px;padding:4px;font-size:12px;color:#111;}'
+        +'label{display:flex;align-items:flex-start;gap:4px;margin:3px 0;color:#fc6;cursor:pointer;font-size:12px;}'
+        +'label.plain{color:#ddd;}'
+        +'fieldset{border:1px solid #3a4152;border-radius:5px;margin:4px 0;padding:4px 6px;}'
+        +'legend{font-size:11px;color:#9aa4b2;padding:0 4px;}'
+        +'#status{margin:4px 0;color:#9ad;white-space:pre-line;max-height:96px;overflow:auto;}'
+        +'.row{display:flex;align-items:center;gap:6px;margin:2px 0 4px;}'
+        +'.row span{font-size:12px;color:#9aa4b2;white-space:nowrap;}'
+        +'</style>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.3</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div class="body">'
+        +'<div id="status">已采集 0 题</div>'
+        +'<button id="ai" class="green">AI 一键作答</button>'
+        +'<fieldset><legend>AI 出答案后</legend>'
+        +'<label class="plain"><input type="radio" name="aimode" value="direct"> 直接一路填完（不交卷）</label>'
+        +'<label class="plain"><input type="radio" name="aimode" value="confirm"> 先显示答案串，确认后点“按答案自动作答”</label>'
+        +'<label class="plain"><input type="radio" name="aimode" value="auto"> 一路填完，并按下方“自动交卷”复选框决定</label>'
+        +'</fieldset>'
+        +'<fieldset><legend>AI 接口（只存本机）</legend>'
+        +'<select id="provider"></select>'
+        +'<input type="text" id="base" placeholder="API 地址（OpenAI 兼容）">'
+        +'<input type="text" id="model" placeholder="模型 / 接入点 ID">'
+        +'<input type="password" id="key" placeholder="API Key">'
+        +'<div class="row"><span>思考强度</span><select id="effort">'
+        +'<option value="off">关闭</option><option value="low">低</option><option value="mid">中</option><option value="high">高</option></select></div>'
+        +'<button id="saveCfg" class="gray">保存 AI 配置</button>'
+        +'</fieldset>'
+        +'<button id="collect">自动采集整卷（手动流程）</button>'
+        +'<button id="copy" class="gray">复制全部题目</button>'
+        +'<textarea id="ans" placeholder="答案串：1A 2B 3错 6ABCD"></textarea>'
+        +'<label><input type="checkbox" id="autoSubmit"> 作答完成后自动交卷</label>'
+        +'<button id="fill">按答案自动作答</button>'
+        +'<button id="stop" class="gray">停止</button>'
+        +'<button id="clear" class="gray">清空采集</button></div></div>';
+
+    var $=function(id){ return root.getElementById(id); };
+
+    var UIKEY='zjooc_quiz_ui';
+    var ui={x:null,y:null,min:false};
+    try
+    {
+        var savedUi=JSON.parse(localStorage.getItem(UIKEY)||'null');
+        if(savedUi&&typeof savedUi==='object')
+        {
+            ui.x=typeof savedUi.x==='number'?savedUi.x:null;
+            ui.y=typeof savedUi.y==='number'?savedUi.y:null;
+            ui.min=!!savedUi.min;
+        }
+    }
+    catch(e){}
+
+    function saveUi()
+    {
+        try { localStorage.setItem(UIKEY,JSON.stringify(ui)); } catch(e){}
+    }
+
+    function clampPos()
+    {
+        if(typeof ui.x!=='number'||typeof ui.y!=='number') return;
+        var w=host.offsetWidth||260,h=host.offsetHeight||40;
+        ui.x=Math.max(0,Math.min(ui.x,Math.max(0,window.innerWidth-w)));
+        ui.y=Math.max(0,Math.min(ui.y,Math.max(0,window.innerHeight-h)));
+        host.style.left=ui.x+'px';
+        host.style.top=ui.y+'px';
+        host.style.right='auto';
+        saveUi();
+    }
+
+    if(ui.min) $('panel').classList.add('collapsed');
+    $('toggle').textContent=ui.min?'＋':'－';
+    $('toggle').title=ui.min?'展开':'折叠';
+    if(typeof ui.x==='number'&&typeof ui.y==='number')
+    {
+        host.style.left=ui.x+'px';
+        host.style.top=ui.y+'px';
+        host.style.right='auto';
+    }
+
+    $('toggle').onclick=function(e)
+    {
+        e.stopPropagation();
+        ui.min=$('panel').classList.toggle('collapsed');
+        this.textContent=ui.min?'＋':'－';
+        this.title=ui.min?'展开':'折叠';
+        saveUi();
+        clampPos();
+    };
+
+    var drag=null;
+    $('head').addEventListener('pointerdown',function(e)
+    {
+        if(e.button!==0||e.target.closest('button')) return;
+        var r=host.getBoundingClientRect();
+        drag={dx:e.clientX-r.left,dy:e.clientY-r.top};
+        host.style.left=r.left+'px';
+        host.style.top=r.top+'px';
+        host.style.right='auto';
+        this.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    $('head').addEventListener('pointermove',function(e)
+    {
+        if(!drag) return;
+        var w=host.offsetWidth,h=host.offsetHeight;
+        var x=Math.max(0,Math.min(e.clientX-drag.dx,Math.max(0,window.innerWidth-w)));
+        var y=Math.max(0,Math.min(e.clientY-drag.dy,Math.max(0,window.innerHeight-h)));
+        host.style.left=x+'px';
+        host.style.top=y+'px';
+        ui.x=Math.round(x);
+        ui.y=Math.round(y);
+    });
+    $('head').addEventListener('pointerup',function()
+    {
+        if(!drag) return;
+        drag=null;
+        var r=host.getBoundingClientRect();
+        ui.x=Math.round(r.left);
+        ui.y=Math.round(r.top);
+        saveUi();
+        clampPos();
+    });
+    $('head').addEventListener('pointercancel',function()
+    {
+        if(!drag) return;
+        drag=null;
+        saveUi();
+    });
+    window.addEventListener('resize',clampPos);
+
+    var notice='';
+
+    function render(msg)
+    {
+        if(msg!==undefined) notice=msg;
+        var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
+        $('status').textContent='已采集 '+nos.length+' 题：'+(nos.length?nos.join(','):'无')+(notice?'\n'+notice:'');
+    }
+
+    W.alert=function(msg){ render('页面提示：'+msg); };
+
+    var provLabels={ark:'火山方舟（豆包）',qwen:'通义千问（百炼）',deepseek:'DeepSeek',custom:'OpenAI 兼容（自定义）'};
+    Object.keys(PROVIDERS).forEach(function(k)
+    {
+        var o=document.createElement('option');
+        o.value=k;
+        o.textContent=provLabels[k];
+        $('provider').appendChild(o);
+    });
+
+    $('provider').value=cfg.provider;
+    $('base').value=cfg.base;
+    $('model').value=cfg.model||((PROVIDERS[cfg.provider]&&PROVIDERS[cfg.provider].model)||'');
+    $('key').value=cfg.key;
+    $('effort').value=cfg.effort;
+    Array.prototype.forEach.call(root.querySelectorAll('input[name=aimode]'),function(rd)
+    {
+        rd.checked=rd.value===(cfg.aimode||'direct');
+    });
+
+    function readCfgFromUI()
+    {
+        var checked=root.querySelector('input[name=aimode]:checked');
+        cfg={
+            provider:$('provider').value,
+            base:$('base').value.trim(),
+            model:$('model').value.trim(),
+            key:$('key').value.trim(),
+            effort:$('effort').value,
+            aimode:checked?checked.value:'direct'
+        };
+        saveCfg();
+        return cfg;
+    }
+
+    $('provider').onchange=function()
+    {
+        var p=PROVIDERS[this.value]||PROVIDERS.custom;
+        $('base').value=p.base;
+        $('model').value=p.model||'';
+    };
+
+    $('saveCfg').onclick=function()
+    {
+        readCfgFromUI();
+        render('AI 配置已保存到本机');
+    };
+
+    $('ai').onclick=function()
+    {
+        if(mode!=='idle') return;
+        runAI().catch(function(e){ if(mode==='ai') mode='idle'; render('AI 出错：'+e.message); });
+    };
+
+    $('collect').onclick=async function()
+    {
+        if(mode!=='idle') return;
+        mode='collect';
+        render('自动采集中…');
+        try
+        {
+            var pr=await collectAll('collect');
+            if(mode!=='collect') return;
+            var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
+            if(pr) render('采集完成，共 '+nos.length+' 题（全卷 '+pr.total+' 题）');
+            else render('采集中断，请查看页面后重试');
+        }
+        catch(e){ render('出错：'+e.message); }
+        finally { if(mode==='collect') mode='idle'; }
+    };
+
+    $('fill').onclick=async function()
+    {
+        if(mode!=='idle') return;
+        var r=parseAnswers($('ans').value);
+        if(!Object.keys(r.map).length){ render('无法识别：'+(r.bad.join(' ')||'答案串为空')); return; }
+        if(r.bad.length) notice='已忽略无法识别：'+r.bad.join(' ');
+        answers=r.map;
+        mode='answer';
+        try { await runAnswer('answer',true); }
+        catch(e){ render('出错：'+e.message); }
+        finally { if(mode==='answer') mode='idle'; }
+    };
+
+    $('stop').onclick=function()
+    {
+        mode='idle';
+        if(lastReq&&lastReq.abort) lastReq.abort();
+        render('已请求停止');
+    };
+
+    $('copy').onclick=function()
+    {
+        var t=buildText();
+        if(!t){ render('还没有采集到题目'); return; }
+        if(navigator.clipboard&&navigator.clipboard.writeText)
+        {
+            navigator.clipboard.writeText(t).then(function(){ render('已复制，可粘贴发给助手'); }).catch(function(){ render('复制失败，请手动复制'); });
+        }
+        else
+        {
+            var ta=document.createElement('textarea');
+            ta.value=t;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+            render('已复制，可粘贴发给助手');
+        }
+    };
+
+    $('clear').onclick=function()
+    {
+        if(!W.confirm('清空已采集的题目？')) return;
+        store={ts:Date.now(),items:{}};
+        localStorage.removeItem(KEY);
+        render('已清空');
+    };
+
+    render();
+    clampPos();
+})();
