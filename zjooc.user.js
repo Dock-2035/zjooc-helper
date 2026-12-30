@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         在浙学·整卷采集与自动作答
 // @namespace    local.zjooc.helper
-// @version      3.4
-// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷、悬浮窗可拖动可折叠
+// @version      3.5
+// @description  整卷采集、AI 一键作答（可选思考强度）、自动填涂、逐题保存校验、可选自动交卷；主操作置顶，接口与高级功能折叠收纳
 // @match        https://www.zjooc.cn/ucenter/student/course/study/*/singleQuestion/do/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
@@ -625,7 +625,8 @@
         var c=readCfgFromUI();
         if(!c.base||!c.model||!c.key)
         {
-            render('请先在“AI 接口”里填好 API 地址、模型和 Key');
+            $('cfgBox').open=true;
+            render('请先在「接口设置」里填好 API 地址、模型和 Key');
             return;
         }
         mode='ai';
@@ -664,7 +665,7 @@
             }
             if(c.aimode==='confirm')
             {
-                render('AI 已把答案填入答案框，请核对后点“按答案自动作答”');
+                render('AI 已把答案填入答案框，请核对后点「用答案串自动填涂」');
                 return;
             }
             answers=r.map;
@@ -749,52 +750,69 @@
     document.documentElement.appendChild(host);
     var root=host.attachShadow({mode:'open'});
     root.innerHTML='<style>'
-        +'.panel{width:260px;max-height:88vh;overflow:hidden;display:flex;flex-direction:column;border-radius:8px;background:#1f2430;color:#eee;font:13px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);}'
+        +'.panel{width:282px;max-height:88vh;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;background:#1f2430;color:#eee;font:13px/1.5 sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.4);}'
         +'.panel.collapsed{width:auto;}'
-        +'.head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;background:#2a3140;border-radius:8px 8px 0 0;cursor:move;user-select:none;touch-action:none;}'
-        +'.panel.collapsed .head{border-radius:8px;}'
+        +'.head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;background:#2a3140;border-radius:10px 10px 0 0;cursor:move;user-select:none;touch-action:none;}'
+        +'.panel.collapsed .head{border-radius:10px;}'
         +'.head b{font-size:13px;white-space:nowrap;}'
-        +'.body{padding:10px;overflow:auto;max-height:calc(88vh - 34px);}'
+        +'.body{padding:10px;overflow:auto;max-height:calc(88vh - 36px);}'
         +'.panel.collapsed .body{display:none;}'
-        +'button{width:100%;margin:4px 0;padding:5px 8px;border:0;border-radius:5px;background:#3b82f6;color:#fff;cursor:pointer;}'
+        +'button{width:100%;margin:4px 0;padding:6px 8px;border:0;border-radius:6px;background:#3b82f6;color:#fff;cursor:pointer;font-size:12px;}'
+        +'button:hover{filter:brightness(1.08);}'
+        +'button:disabled{opacity:.55;cursor:not-allowed;}'
         +'.head button{width:auto;margin:0;padding:1px 7px;font-size:12px;line-height:1.5;background:#475569;}'
         +'button.gray{background:#475569;}'
         +'button.green{background:#16a34a;}'
-        +'textarea{width:100%;height:48px;box-sizing:border-box;margin:4px 0;border-radius:5px;border:0;padding:5px;font:12px monospace;}'
-        +'input[type=text],input[type=password],select{width:100%;box-sizing:border-box;margin:2px 0 4px;border:0;border-radius:4px;padding:4px;font-size:12px;color:#111;}'
-        +'label{display:flex;align-items:flex-start;gap:4px;margin:3px 0;color:#fc6;cursor:pointer;font-size:12px;}'
+        +'button.main{width:100%;margin:2px 0 8px;padding:10px;font-size:14px;font-weight:700;letter-spacing:.3px;box-shadow:0 2px 0 #0f6b33;}'
+        +'#status{margin:0 0 8px;padding:7px 8px;border-radius:6px;background:#161b24;color:#cfe4ff;white-space:pre-line;max-height:118px;overflow:auto;font-size:12px;}'
+        +'details.box{border:1px solid #3a4152;border-radius:6px;margin:5px 0;padding:0 8px;background:#252b38;}'
+        +'details.box>summary{cursor:pointer;list-style:none;padding:6px 0;font-size:12px;color:#dbe4f0;outline:none;}'
+        +'details.box>summary::-webkit-details-marker{display:none;}'
+        +'details.box>summary:before{content:"▸ ";color:#8fa3bd;}'
+        +'details.box[open]>summary:before{content:"▾ ";}'
+        +'.sec{padding:2px 0 8px;border-top:1px dashed #3a4152;}'
+        +'.summary{display:block;color:#8fa3bd;font-size:11px;margin-top:2px;}'
+        +'.ok{color:#86efac;}'
+        +'.warn{color:#fbbf24;}'
+        +'.hint{color:#9aa4b2;font-size:11px;margin:4px 0 2px;}'
+        +'.subtitle{font-size:11px;color:#9aa4b2;margin:6px 0 2px;font-weight:600;}'
+        +'input[type=text],input[type=password],select{width:100%;box-sizing:border-box;margin:3px 0 5px;border:0;border-radius:4px;padding:5px 6px;font-size:12px;color:#111;background:#fff;}'
+        +'textarea{width:100%;height:48px;box-sizing:border-box;margin:3px 0;border:0;border-radius:5px;padding:5px;font:12px monospace;}'
+        +'label{display:flex;align-items:flex-start;gap:5px;margin:3px 0;color:#ddd;cursor:pointer;font-size:12px;}'
+        +'label.danger{color:#fca5a5;}'
         +'label.plain{color:#ddd;}'
-        +'fieldset{border:1px solid #3a4152;border-radius:5px;margin:4px 0;padding:4px 6px;}'
-        +'legend{font-size:11px;color:#9aa4b2;padding:0 4px;}'
-        +'#status{margin:4px 0;color:#9ad;white-space:pre-line;max-height:96px;overflow:auto;}'
-        +'.row{display:flex;align-items:center;gap:6px;margin:2px 0 4px;}'
+        +'.row{display:flex;align-items:center;gap:6px;margin:3px 0 5px;}'
         +'.row span{font-size:12px;color:#9aa4b2;white-space:nowrap;}'
+        +'.row select{flex:1;margin:0;}'
+        +'.grid2{display:flex;gap:6px;}'
+        +'.grid2 button{flex:1;min-width:0;}'
         +'</style>'
-        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.4</b><button id="toggle" title="折叠">－</button></div>'
+        +'<div id="panel" class="panel"><div class="head" id="head"><b>答题助手 3.5</b><button id="toggle" title="折叠">－</button></div>'
         +'<div class="body">'
-        +'<div id="status">已采集 0 题</div>'
-        +'<button id="ai" class="green">AI 一键作答</button>'
-        +'<fieldset><legend>AI 出答案后</legend>'
-        +'<label class="plain"><input type="radio" name="aimode" value="direct"> 直接一路填完（不交卷）</label>'
-        +'<label class="plain"><input type="radio" name="aimode" value="confirm"> 先显示答案串，确认后点“按答案自动作答”</label>'
-        +'<label class="plain"><input type="radio" name="aimode" value="auto"> 一路填完，并按下方“自动交卷”复选框决定</label>'
-        +'</fieldset>'
-        +'<fieldset><legend>AI 接口（只存本机）</legend>'
+        +'<div id="status">就绪，直接点下面的「AI 一键作答」</div>'
+        +'<button id="ai" class="green main">AI 一键作答（自动填完·默认不交卷）</button>'
+        +'<details id="cfgBox" class="box"><summary>接口设置 <span id="cfgSummary" class="summary"></span></summary><div class="sec">'
         +'<select id="provider"></select>'
         +'<input type="text" id="base" placeholder="API 地址（OpenAI 兼容）">'
         +'<input type="text" id="model" placeholder="模型 / 接入点 ID">'
         +'<input type="password" id="key" placeholder="API Key">'
-        +'<div class="row"><span>思考强度</span><select id="effort">'
-        +'<option value="off">关闭</option><option value="low">低</option><option value="mid">中</option><option value="high">高</option></select></div>'
-        +'<button id="saveCfg" class="gray">保存 AI 配置</button>'
-        +'</fieldset>'
-        +'<button id="collect">自动采集整卷（手动流程）</button>'
-        +'<button id="copy" class="gray">复制全部题目</button>'
-        +'<textarea id="ans" placeholder="答案串：1A 2B 3错 6ABCD"></textarea>'
-        +'<label><input type="checkbox" id="autoSubmit"> 作答完成后自动交卷</label>'
-        +'<button id="fill">按答案自动作答</button>'
-        +'<button id="stop" class="gray">停止</button>'
-        +'<button id="clear" class="gray">清空采集</button></div></div>';
+        +'<div class="row"><span>思考强度</span><select id="effort"><option value="off">关闭</option><option value="low">低</option><option value="mid">中</option><option value="high">高</option></select></div>'
+        +'<div class="hint">只存本机，平时不用动；换 Key 或模型时才改。</div>'
+        +'<button id="saveCfg" class="gray">保存接口设置</button>'
+        +'</div></details>'
+        +'<details id="advBox" class="box"><summary>高级 / 手动操作</summary><div class="sec">'
+        +'<div class="subtitle">AI 出答案后</div>'
+        +'<label class="plain"><input type="radio" name="aimode" value="direct"> 直接填完（默认，不交卷）</label>'
+        +'<label class="plain"><input type="radio" name="aimode" value="confirm"> 先只出答案，确认后再填</label>'
+        +'<label class="plain"><input type="radio" name="aimode" value="auto"> 填完并按下方“自动交卷”勾选决定</label>'
+        +'<div class="subtitle">手动流程</div>'
+        +'<div class="grid2"><button id="collect" class="gray">采集整卷</button><button id="copy" class="gray">复制题目</button></div>'
+        +'<textarea id="ans" placeholder="答案串，如：1A 2B 3错 6ABCD"></textarea>'
+        +'<button id="fill">用答案串自动填涂</button>'
+        +'<div class="grid2"><button id="stop" class="gray">停止当前任务</button><button id="clear" class="gray">清空采集</button></div>'
+        +'<label class="danger"><input type="checkbox" id="autoSubmit"> ⚠ 作答完成后自动交卷（默认关，危险）</label>'
+        +'</div></details>'
+        +'</div></div>';
 
     var $=function(id){ return root.getElementById(id); };
 
@@ -896,12 +914,29 @@
     {
         if(msg!==undefined) notice=msg;
         var nos=Object.keys(store.items).map(Number).sort(function(a,b){ return a-b; });
-        $('status').textContent='已采集 '+nos.length+' 题：'+(nos.length?nos.join(','):'无')+(notice?'\n'+notice:'');
+        var lines=[];
+        if(notice) lines.push(notice);
+        else if(!nos.length) lines.push('就绪，直接点上面的「AI 一键作答」');
+        if(nos.length) lines.push('已采集 '+nos.length+' 题：'+nos.join(','));
+        $('status').textContent=lines.join('\n');
     }
 
     W.alert=function(msg){ render('页面提示：'+msg); };
 
     var provLabels={ark:'火山方舟（豆包）',qwen:'通义千问（百炼）',deepseek:'DeepSeek',custom:'OpenAI 兼容（自定义）'};
+    function updateCfgSummary()
+    {
+        var p=$('provider').value;
+        var base=$('base').value.trim();
+        var model=$('model').value.trim();
+        var key=$('key').value.trim();
+        var name=provLabels[p]||'OpenAI 兼容（自定义）';
+        if(p==='custom'&&/aliyuncs\.com/i.test(base)) name='阿里云百炼';
+        var ok=!!(base&&model&&key);
+        $('cfgSummary').textContent=ok?('✓ '+name+' · '+model):'⚠ 未配置，点开填写';
+        $('cfgSummary').className='summary '+(ok?'ok':'warn');
+        return ok;
+    }
     Object.keys(PROVIDERS).forEach(function(k)
     {
         var o=document.createElement('option');
@@ -919,6 +954,7 @@
     {
         rd.checked=rd.value===(cfg.aimode||'direct');
     });
+    if(!updateCfgSummary()) $('cfgBox').open=true;
 
     function readCfgFromUI()
     {
@@ -940,12 +976,15 @@
         var p=PROVIDERS[this.value]||PROVIDERS.custom;
         $('base').value=p.base;
         $('model').value=p.model||'';
+        updateCfgSummary();
     };
 
     $('saveCfg').onclick=function()
     {
         readCfgFromUI();
-        render('AI 配置已保存到本机');
+        var ok=updateCfgSummary();
+        if(ok) $('cfgBox').open=false;
+        render(ok?'接口设置已保存到本机':'接口还没填完整：地址、模型、Key 都要填');
     };
 
     $('ai').onclick=function()
