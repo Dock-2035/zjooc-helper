@@ -1,5 +1,9 @@
 name: sync-script
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/sync-script.yml
 permissions:
   contents: write
 jobs:
