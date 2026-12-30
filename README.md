@@ -18,11 +18,11 @@
 仓库是公开的，室友不需要 GitHub 账号，也不需要登录你的账号。
 
 1. 用 **Edge** 打开扩展商店，安装 **Tampermonkey（篡改猴）** 扩展。
-2. 在 Edge 地址栏打开脚本地址：
+2. 在 Edge 地址栏打开 v3.7 固定提交安装地址：
 
-   https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
+   https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@1bddc814e5901d1481b2ae19473e464a5110c300/zjooc.user.js
 
-   篡改猴会弹出安装页面，点确认安装即可。
+   篡改猴会弹出安装页面，点确认安装即可。装好后脚本头部的 `@updateURL` 仍指向 `@main`，以后会按篡改猴周期自动检查更新；当前若 `@main` 仍显示旧版本，是 jsDelivr 分支缓存未刷新，用上面的固定提交地址安装即可。
 3. 第一次安装 v3.7 时，篡改猴会一次性确认脚本权限（`GM_xmlhttpRequest`、`GM_setClipboard`、`unsafeWindow`），确认后以后正常使用不会再反复弹权限确认。
 4. 打开在浙学章节测试页面，右上角出现「在浙学答题助手 3.7」面板。
 5. 展开「接口设置」，填自己的 API 地址、模型和 Key（只保存到本机浏览器，不写入脚本或日志），点「保存接口设置」。
@@ -56,5 +56,6 @@
 
 - 仓库：https://github.com/Dock-2035/zjooc-helper
 - 安装/更新地址：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@main/zjooc.user.js
-- 本机网络下 `raw.githubusercontent.com` 访问不稳定，脚本使用 `fastly.jsdelivr.net` 作为更新源。jsDelivr 对分支文件有缓存（最长约 12 小时）；发布新版本后若暂时没检测到，可等待缓存过期或对 jsDelivr 执行 purge。
+- 当前 v3.7 固定提交地址：https://fastly.jsdelivr.net/gh/Dock-2035/zjooc-helper@1bddc814e5901d1481b2ae19473e464a5110c300/zjooc.user.js
+- 本机网络下 `raw.githubusercontent.com` 访问不稳定，脚本使用 `fastly.jsdelivr.net` 作为更新源。jsDelivr 对分支文件有缓存（最长约 12 小时）；发布新版本后若暂时没检测到，可等待缓存过期或对 jsDelivr 执行 purge，急用时先按最新提交的固定地址安装。
 - 改版流程：修改脚本 → 抬高头部 `@version` → 推送 `main` → 如需强制刷新 jsDelivr 缓存再 purge。
