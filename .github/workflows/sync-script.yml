@@ -1,0 +1,22 @@
+name: sync-script
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download v3.7.2
+        run: curl -4 -fsSL --connect-timeout 10 --max-time 60 "https://aka.doubaocdn.com/s/oFyHM4Qf4n" -o zjooc.user.js
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add zjooc.user.js
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "chore: update zjooc-helper to v3.7.2"
+          git push
